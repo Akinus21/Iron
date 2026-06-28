@@ -2,7 +2,7 @@ name: Level 2 — Devops
 
 on:
   push:
-    branches: [devops]
+    branches: []
 
 # See level1-main.yml for the full list of supported
 # vars.* keys. This workflow uses:
