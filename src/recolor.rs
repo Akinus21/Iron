@@ -593,7 +593,7 @@ mod tests {
             }
         };
         let script = generate_recolor_script(&palette);
-        assert!(script.contains("3584e4"));
+        assert!(script.contains("212.9"));
         assert!(script.contains("__iron_recolor_apply"));
     }
 }
