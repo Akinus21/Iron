@@ -163,3 +163,143 @@ impl Default for HistoryManager {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Helper to create a HistoryManager with an in-memory SQLite database
+    fn new_in_memory() -> HistoryManager {
+        let manager = HistoryManager::new();
+        // The new() already uses in-memory as fallback, so this should work
+        manager
+    }
+
+    #[test]
+    fn new_creates_tables() {
+        let manager = new_in_memory();
+        // If tables weren't created, queries would return empty
+        let items = manager.all();
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn add_inserts_new_url() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Example"));
+        let items = manager.all();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://example.com");
+        assert_eq!(items[0].title, "Example");
+    }
+
+    #[test]
+    fn add_updates_visit_count_on_revisit() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Example"));
+        manager.add("https://example.com", Some("Example Updated"));
+        let items = manager.all();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].visit_count, 2);
+    }
+
+    #[test]
+    fn add_updates_title_on_revisit() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Original Title"));
+        manager.add("https://example.com", Some("New Title"));
+        let items = manager.all();
+        assert_eq!(items[0].title, "New Title");
+    }
+
+    #[test]
+    fn recent_returns_items_sorted_by_last_visit_desc() {
+        let mut manager = new_in_memory();
+        manager.add("https://first.com", Some("First"));
+        manager.add("https://second.com", Some("Second"));
+        manager.add("https://third.com", Some("Third"));
+        let recent = manager.recent(10);
+        // Most recent first
+        assert_eq!(recent[0].url, "https://third.com");
+        assert_eq!(recent[1].url, "https://second.com");
+        assert_eq!(recent[2].url, "https://first.com");
+    }
+
+    #[test]
+    fn recent_respects_limit() {
+        let mut manager = new_in_memory();
+        manager.add("https://first.com", Some("First"));
+        manager.add("https://second.com", Some("Second"));
+        manager.add("https://third.com", Some("Third"));
+        let recent = manager.recent(2);
+        assert_eq!(recent.len(), 2);
+    }
+
+    #[test]
+    fn all_returns_all_items() {
+        let mut manager = new_in_memory();
+        manager.add("https://one.com", Some("One"));
+        manager.add("https://two.com", Some("Two"));
+        let all = manager.all();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn update_title_updates_title() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Original"));
+        manager.update_title("https://example.com", "Updated Title");
+        let items = manager.all();
+        assert_eq!(items[0].title, "Updated Title");
+    }
+
+    #[test]
+    fn fuzzy_returns_matching_items() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Example Site"));
+        manager.add("https://test.com", Some("Test Site"));
+        let results = manager.fuzzy("exam", 10);
+        assert!(!results.is_empty());
+        assert!(results.iter().any(|i| i.url.contains("example")));
+    }
+
+    #[test]
+    fn fuzzy_empty_query_falls_back_to_recent() {
+        let mut manager = new_in_memory();
+        manager.add("https://first.com", Some("First"));
+        manager.add("https://second.com", Some("Second"));
+        let results = manager.fuzzy("", 2);
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn fuzzy_returns_items_sorted_by_fuzzy_score() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Example"));
+        manager.add("https://example.org", Some("Example Org"));
+        let results = manager.fuzzy("exam", 10);
+        // Exact substring matches should score higher
+        assert_eq!(results[0].url, "https://example.com");
+    }
+
+    #[test]
+    fn delete_removes_single_url() {
+        let mut manager = new_in_memory();
+        manager.add("https://example.com", Some("Example"));
+        manager.add("https://test.com", Some("Test"));
+        manager.delete("https://example.com");
+        let items = manager.all();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://test.com");
+    }
+
+    #[test]
+    fn clear_removes_all_history() {
+        let mut manager = new_in_memory();
+        manager.add("https://one.com", Some("One"));
+        manager.add("https://two.com", Some("Two"));
+        manager.clear();
+        let items = manager.all();
+        assert!(items.is_empty());
+    }
+}

@@ -170,3 +170,171 @@ impl CommandInput {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- is_url_command tests ---
+
+    #[test]
+    fn is_url_command_returns_true_for_correct_commands() {
+        assert!(is_url_command("open"));
+        assert!(is_url_command("o"));
+        assert!(is_url_command("new-window-open"));
+        assert!(is_url_command("nwo"));
+        assert!(is_url_command("open-external"));
+        assert!(is_url_command("oe"));
+    }
+
+    #[test]
+    fn is_url_command_returns_false_for_non_url_commands() {
+        assert!(!is_url_command("back"));
+        assert!(!is_url_command("forward"));
+        assert!(!is_url_command("reload"));
+        assert!(!is_url_command("search"));
+        assert!(!is_url_command("find"));
+        assert!(!is_url_command("settings"));
+    }
+
+    // --- CommandInput::new tests ---
+
+    #[test]
+    fn command_input_new_trims_whitespace() {
+        let input = CommandInput::new("  open https://example.com  ");
+        assert_eq!(input.raw, "open https://example.com");
+    }
+
+    // --- parse: open command tests ---
+
+    #[test]
+    fn parse_open_command_with_url() {
+        let input = CommandInput::new("open https://example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn parse_open_command_auto_prepends_https() {
+        let input = CommandInput::new("open example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn parse_o_alias_works() {
+        let input = CommandInput::new("o example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
+    }
+
+    // --- parse: navigation commands ---
+
+    #[test]
+    fn parse_back_command() {
+        let input = CommandInput::new("back");
+        assert!(matches!(input.parse(), Some(Command::Back)));
+    }
+
+    #[test]
+    fn parse_forward_command() {
+        let input = CommandInput::new("forward");
+        assert!(matches!(input.parse(), Some(Command::Forward)));
+    }
+
+    #[test]
+    fn parse_reload_command() {
+        let input = CommandInput::new("reload");
+        assert!(matches!(input.parse(), Some(Command::Reload)));
+    }
+
+    #[test]
+    fn parse_duplicate_command() {
+        let input = CommandInput::new("duplicate");
+        assert!(matches!(input.parse(), Some(Command::Duplicate)));
+    }
+
+    #[test]
+    fn parse_copy_address_command() {
+        let input = CommandInput::new("copy-address");
+        assert!(matches!(input.parse(), Some(Command::CopyAddress)));
+    }
+
+    // --- parse: search and find commands ---
+
+    #[test]
+    fn parse_find_command_with_query() {
+        let input = CommandInput::new("find my search term");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Find(q)) if q == "my search term"));
+    }
+
+    #[test]
+    fn parse_search_command_with_query() {
+        let input = CommandInput::new("search my search term");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Search(q)) if q == "my search term"));
+    }
+
+    // --- parse: search-add/search-del commands ---
+
+    #[test]
+    fn parse_search_add_command() {
+        let input = CommandInput::new("search-add myengine https://myengine.com/?q={}");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::SearchAdd(name, tmpl))
+            if name == "myengine" && tmpl == "https://myengine.com/?q={}"));
+    }
+
+    #[test]
+    fn parse_search_del_command() {
+        let input = CommandInput::new("search-del myengine");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::SearchDel(name)) if name == "myengine"));
+    }
+
+    // --- parse: history commands ---
+
+    #[test]
+    fn parse_delete_history_command() {
+        let input = CommandInput::new("delete-history https://example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::DeleteHistory(url)) if url == "https://example.com"));
+    }
+
+    // --- parse: compat commands ---
+
+    #[test]
+    fn parse_compat_add_command() {
+        let input = CommandInput::new("compat-add example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::CompatAdd(domain)) if domain == "example.com"));
+    }
+
+    #[test]
+    fn parse_compat_del_command() {
+        let input = CommandInput::new("compat-del example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::CompatDel(domain)) if domain == "example.com"));
+    }
+
+    // --- parse: edge cases ---
+
+    #[test]
+    fn parse_empty_string_returns_none() {
+        let input = CommandInput::new("");
+        assert!(input.parse().is_none());
+    }
+
+    #[test]
+    fn parse_unknown_command_returns_none() {
+        let input = CommandInput::new("unknowncmd arg");
+        assert!(input.parse().is_none());
+    }
+
+    #[test]
+    fn parse_open_empty_url_returns_none() {
+        let input = CommandInput::new("open ");
+        assert!(input.parse().is_none());
+    }
+}

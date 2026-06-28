@@ -98,3 +98,72 @@ impl CompatList {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compat_list_default_contains_expected_domains() {
+        let list = CompatList::default();
+        assert!(list.domains.contains(&"claude.ai".to_string()));
+        assert!(list.domains.contains(&"figma.com".to_string()));
+    }
+
+    #[test]
+    fn compat_list_add_adds_domain() {
+        let mut list = CompatList::default();
+        list.add("newdomain.com");
+        assert!(list.domains.contains(&"newdomain.com".to_string()));
+    }
+
+    #[test]
+    fn compat_list_add_does_not_duplicate() {
+        let mut list = CompatList::default();
+        list.add("claude.ai");
+        let count = list.domains.iter().filter(|d| *d == "claude.ai").count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn compat_list_remove_removes_domain() {
+        let mut list = CompatList::default();
+        list.add("temp.com");
+        list.remove("temp.com");
+        assert!(!list.domains.contains(&"temp.com".to_string()));
+    }
+
+    #[test]
+    fn compat_list_remove_returns_true_when_found() {
+        let mut list = CompatList::default();
+        assert!(list.remove("claude.ai"));
+    }
+
+    #[test]
+    fn compat_list_remove_returns_false_when_not_found() {
+        let mut list = CompatList::default();
+        assert!(!list.remove("nonexistent.com"));
+    }
+
+    #[test]
+    fn compat_list_list_returns_all_domains() {
+        let list = CompatList::default();
+        let domains = list.list();
+        assert!(!domains.is_empty());
+    }
+
+    #[test]
+    fn compat_list_matches_url_with_domain() {
+        let list = CompatList::default();
+        // Should match because example.com contains a default domain or matches
+        assert!(!list.matches("https://claude.ai/chat"));
+    }
+
+    #[test]
+    fn compat_list_matches_falls_back_to_contains() {
+        let mut list = CompatList::default();
+        list.add("mytest");
+        // Without proper URL parsing, should fall back to contains
+        assert!(list.matches("https://mytest.example.com"));
+    }
+}

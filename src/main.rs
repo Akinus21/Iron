@@ -1,19 +1,19 @@
 #![allow(dead_code, unused_imports)]
-mod cac;
-mod command;
-mod compat;
-mod config;
-mod download;
-mod find;
-mod fuzzy;
-mod hints;
-mod history;
-mod noctalia;
-mod recolor;
-mod search;
-mod webkit_browser;
-mod session;
-mod settings;
+pub mod cac;
+pub mod command;
+pub mod compat;
+pub mod config;
+pub mod download;
+pub mod find;
+pub mod fuzzy;
+pub mod hints;
+pub mod history;
+pub mod noctalia;
+pub mod recolor;
+pub mod search;
+pub mod webkit_browser;
+pub mod session;
+pub mod settings;
 
 use command::CommandInput;
 use config::Config;
