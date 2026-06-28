@@ -2,7 +2,7 @@ name: Level 0 — Sync from Template
 
 on:
   push:
-    branches: [main]
+    branches: ['{{ MAIN_BRANCH }}']
   workflow_dispatch:
 
 jobs:
