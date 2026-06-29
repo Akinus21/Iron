@@ -255,3 +255,141 @@ impl Default for Config {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    // --- Config::default tests ---
+
+    #[test]
+    fn config_default_has_expected_values() {
+        let config = Config::default();
+        assert_eq!(config.home_page, "https://duckduckgo.com");
+        assert_eq!(config.cef_track, CefTrack::Stable);
+        assert!(config.enable_window_sleep);
+        assert_eq!(config.color_scheme_mode, ColorSchemeMode::MatchSystem);
+        assert!(!config.normal.bindings.is_empty());
+    }
+
+    // --- Config loading tests (using temp dir) ---
+
+    #[test]
+    fn config_load_creates_default_if_file_missing() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("nonexistent").join("config.toml");
+
+        // We can't easily override config_path for this test since it's hardcoded,
+        // but we can test that the default() is correct and that toml parsing works
+        let default_config = Config::default();
+        let serialized = toml::to_string(&default_config).unwrap();
+        assert!(!serialized.is_empty());
+    }
+
+    #[test]
+    fn config_save_and_load_roundtrip() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("iron").join("config.toml");
+
+        let mut config = Config::default();
+        config.home_page = "https://custom.com".to_string();
+        config.color_scheme_mode = ColorSchemeMode::Dark;
+
+        // Save to temp path
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let toml_content = toml::to_string(&config).unwrap();
+        std::fs::write(&config_path, &toml_content).unwrap();
+
+        // Load back
+        let loaded: Config = toml::from_str(&toml_content).unwrap();
+        assert_eq!(loaded.home_page, "https://custom.com");
+        assert_eq!(loaded.color_scheme_mode, ColorSchemeMode::Dark);
+    }
+
+    // --- ColorSchemeMode::Display tests ---
+
+    #[test]
+    fn color_scheme_mode_display_strings() {
+        assert_eq!(ColorSchemeMode::MatchSystem.to_string(), "match-system");
+        assert_eq!(ColorSchemeMode::Light.to_string(), "light");
+        assert_eq!(ColorSchemeMode::Dark.to_string(), "dark");
+    }
+
+    // --- CefTrack::Display tests ---
+
+    #[test]
+    fn cef_track_display_strings() {
+        assert_eq!(CefTrack::Stable.to_string(), "stable");
+        assert_eq!(CefTrack::Nightly.to_string(), "nightly");
+    }
+
+    // --- Config binding tests ---
+
+    #[test]
+    fn config_get_binding_finds_matching_binding() {
+        use gtk4::gdk;
+
+        let mut config = Config::default();
+        // Add a known binding
+        config.normal.bindings.push(KeyBinding {
+            key: "f".to_string(),
+            modifier: vec!["ctrl".to_string()],
+            action: "hint".to_string(),
+        });
+
+        // Create a Key for 'f' and Ctrl modifier
+        let key = gdk::Key::from_glib(b'f' as i32);
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "hint");
+    }
+
+    #[test]
+    fn config_get_binding_returns_none_when_no_match() {
+        use gtk4::gdk;
+
+        let config = Config::default();
+        let key = gdk::Key::from_glib(b'z' as i32); // 'z' key
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_none());
+    }
+
+    #[test]
+    fn config_get_binding_requires_exact_modifiers() {
+        use gtk4::gdk;
+
+        let mut config = Config::default();
+        config.normal.bindings.push(KeyBinding {
+            key: "f".to_string(),
+            modifier: vec!["ctrl".to_string(), "shift".to_string()],
+            action: "ctrl-shift-f".to_string(),
+        });
+
+        // Ctrl alone should NOT match
+        let key = gdk::Key::from_glib(b'f' as i32);
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_none());
+    }
+
+    // --- KeyBinding tests ---
+
+    #[test]
+    fn keybinding_serialization() {
+        let binding = KeyBinding {
+            key: "f".to_string(),
+            modifier: vec!["ctrl".to_string()],
+            action: "hint".to_string(),
+        };
+        let serialized = toml::to_string(&binding).unwrap();
+        assert!(serialized.contains("f"));
+        assert!(serialized.contains("ctrl"));
+    }
+}

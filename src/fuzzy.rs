@@ -108,3 +108,101 @@ fn is_word_boundary(c: u8) -> bool {
 fn is_word_boundary_char(c: char) -> bool {
     matches!(c, '/' | '.' | '-' | '_' | ' ' | '@' | ':')
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- score() tests ---
+
+    #[test]
+    fn score_empty_query_returns_one() {
+        assert_eq!(score("", "anything"), 1);
+    }
+
+    #[test]
+    fn score_empty_target_returns_zero() {
+        assert_eq!(score("query", ""), 0);
+    }
+
+    #[test]
+    fn score_exact_substring_at_start_highest() {
+        let s1 = score("foo", "foobar");
+        let s2 = score("foo", "barfoo");
+        let s3 = score("foo", "barfoobar");
+        assert!(s1 > s2, "match at start should score higher than match in middle");
+        assert!(s2 > s3, "match in middle should score higher than later match");
+    }
+
+    #[test]
+    fn score_substring_match_in_middle_scores_high() {
+        let s = score("test", "some test string");
+        assert!(s > 0, "substring match should return positive score");
+    }
+
+    #[test]
+    fn score_no_match_returns_zero() {
+        assert_eq!(score("xyz", "abc"), 0);
+    }
+
+    #[test]
+    fn score_character_sequence_match_works() {
+        // "o" appears in "world" as character sequence
+        let s = score("o", "world");
+        assert!(s > 0, "character sequence match should work");
+    }
+
+    #[test]
+    fn score_case_insensitive() {
+        let s1 = score("FOO", "foobar");
+        let s2 = score("foo", "FOOBAR");
+        assert_eq!(s1, s2, "score should be case insensitive");
+    }
+
+    // --- filter() tests ---
+
+    #[test]
+    fn filter_empty_query_returns_all_up_to_limit() {
+        let items = ["apple", "banana", "cherry", "date"];
+        let result = filter(&items, "", 2);
+        assert_eq!(result.len(), 2);
+        assert_eq!(result, ["apple", "banana"]);
+    }
+
+    #[test]
+    fn filter_returns_sorted_by_score_desc_then_length_asc() {
+        let items = ["foobar", "foo", "foobarlonger"];
+        let result = filter(&items, "foo", 10);
+        // Should be sorted by score desc, then length asc
+        assert_eq!(result[0], "foo"); // highest score, shortest
+        assert!(result.contains(&"foobar"));
+    }
+
+    #[test]
+    fn filter_limit_is_respected() {
+        let items = ["test1", "test2", "test3", "test4", "test5"];
+        let result = filter(&items, "test", 3);
+        assert_eq!(result.len(), 3);
+    }
+
+    #[test]
+    fn filter_case_insensitive() {
+        let items = ["FOO", "foo", "Foo"];
+        let result = filter(&items, "foo", 10);
+        assert_eq!(result.len(), 3);
+    }
+
+    #[test]
+    fn filter_no_matches_returns_empty() {
+        let items = ["abc", "def", "ghi"];
+        let result = filter(&items, "xyz", 10);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn filter_handles_empty_items_slice() {
+        let items: [&str; 0] = [];
+        let result = filter(&items, "test", 10);
+        assert!(result.is_empty());
+    }
+}
