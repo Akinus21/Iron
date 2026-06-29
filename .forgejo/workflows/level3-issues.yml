@@ -4,7 +4,7 @@ on:
   issues:
     types: [opened, edited, labeled, unlabeled]
   push:
-    branches: [*]
+    branches: ['*']
 
 # See level1-main.yml for the full list of supported vars.
 # This workflow uses:
