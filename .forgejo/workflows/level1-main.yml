@@ -1,5 +1,5 @@
 name: Level 1 — Main
-
+run-name: "▲ ${{ github.event.head_commit.message }}"
 on:
   push:
     branches: [main]
@@ -45,6 +45,8 @@ env:
   OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
   GITHUB_SERVER_URL:     ${{ github.server_url }}
   GITHUB_REPOSITORY:     ${{ github.repository }}
+  PLATFORM:              ${{ vars.PLATFORM || 'forgejo' }}
+  RUNNER_LABEL:          ${{ vars.RUNNER_LABEL || 'rust-ci' }}
 
 concurrency:
   group: level1-${{ github.ref }}
@@ -57,7 +59,8 @@ jobs:
   # build/release commands through the same source of truth.
   # ============================================================
   detect:
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     outputs:
       language:    ${{ steps.det.outputs.language }}
       bin_name:    ${{ steps.det.outputs.bin_name }}
@@ -144,7 +147,8 @@ jobs:
   build-iterate:
     needs: detect
     if: contains(github.event.head_commit.message, '[release-bot-skip]') == false
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -297,7 +301,8 @@ jobs:
       needs.build-iterate.result == 'success' &&
       contains(github.event.head_commit.message, '[release-bot-skip]') == false &&
       needs.detect.outputs.language != 'other'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     outputs:
       version:    ${{ steps.bump.outputs.version }}
       asset_url:  ${{ steps.upload.outputs.asset_url }}
@@ -583,7 +588,8 @@ jobs:
     if: |
       needs.release.result == 'success' &&
       contains('rust go', needs.detect.outputs.language)
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     outputs:
       x86_64_linux_sha: ${{ steps.bottle_x86.outputs.sha256 }}
       arm64_linux_sha:  ${{ steps.bottle_arm64.outputs.sha256 }}
@@ -781,7 +787,10 @@ jobs:
       needs.release.result == 'success' &&
       needs.bottles.result == 'success' &&
       vars.BREW_TAP_ENABLED == 'true'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
+    outputs:
+      rendered: ${{ steps.render.outputs.rendered }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -795,7 +804,13 @@ jobs:
           git fetch origin main
           git rebase origin/main
 
-      - name: Render formula
+      - name: Fetch release asset for sha256
+        run: |
+          set -euo pipefail
+          curl -sL "${{ needs.release.outputs.asset_url }}" -o /tmp/release_asset
+          echo "release_asset_sha=$(sha256sum /tmp/release_asset | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Render formula (skip if custom formula exists)
         id: render
         env:
           ASSET_URL:         ${{ needs.release.outputs.asset_url }}
@@ -805,76 +820,78 @@ jobs:
           ARM_SHA:           ${{ needs.bottles.outputs.arm64_linux_sha }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          SRC_SHA:           ${{ steps.render.outputs.release_asset_sha }}
         run: |
           set -euo pipefail
-          curl -sL "$ASSET_URL" -o /tmp/release_asset
-          SRC_SHA=$(sha256sum /tmp/release_asset | awk '{print $1}')
-
           REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
           BIN="$BIN_NAME"
-          CLASS_NAME=$(python3 -c "
-          name = '$BIN'
-          print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
-          ")
-          DESC=$(python3 -c "
-          try:
-              d = json.load(open('package.json'))
-              print(d.get('description', 'Command-line utility'))
-          except Exception:
-              print('Command-line utility')
-          ")
+          FORMULA_FILE="Formula/${REPO_NAME}.rb"
 
-          mkdir -p Formula
+          if [ -f "$FORMULA_FILE" ]; then
+            echo "Custom formula found at $FORMULA_FILE — preserving it"
+            echo "rendered=false" >> "$GITHUB_OUTPUT"
+            cat "$FORMULA_FILE"
+          else
+            echo "No existing formula — rendering $FORMULA_FILE"
+            mkdir -p Formula
+            CLASS_NAME=$(python3 -c "
+            name = '$BIN'
+            print(''.join(p.capitalize() for p in name.replace('-','_').split('_')))
+            ")
+            DESC=$(python3 -c "
+            try:
+                d = json.load(open('package.json'))
+                print(d.get('description', 'Command-line utility'))
+            except Exception:
+                print('Command-line utility')
+            ")
 
-          cat > "Formula/${REPO_NAME}.rb" << FORMULA
-          class ${CLASS_NAME} < Formula
-            desc "${DESC}"
-            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-            url "$ASSET_URL"
-            version "$VERSION"
-            sha256 "$SRC_SHA"
-            license "MIT"
+            cat > "$FORMULA_FILE" << FORMULA
+            class ${CLASS_NAME} < Formula
+              desc "${DESC}"
+              homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+              url "$ASSET_URL"
+              version "$VERSION"
+              sha256 "$SRC_SHA"
+              license "MIT"
 
-            bottle do
-              rebuild 1
-              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-              sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
-              sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
+              bottle do
+                rebuild 1
+                root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+                sha256 cellar: :any_skip_relocation, x86_64_linux: "$X86_SHA"
+                sha256 cellar: :any_skip_relocation, arm64_linux:  "$ARM_SHA"
+              end
+
+              def install
+                bin.install "${BIN}"
+              end
+
+              test do
+                assert_match version.to_s, shell_output("#{bin}/${BIN} --version")
+              end
             end
-
-            def install
-              bin.install "${BIN}"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/${BIN} --version")
-            end
-          end
-          FORMULA
-
-          cat "Formula/${REPO_NAME}.rb"
+            FORMULA
+            echo "rendered=true" >> "$GITHUB_OUTPUT"
+            cat "$FORMULA_FILE"
+          fi
 
       - name: Commit in-repo formula
+        if: steps.render.outputs.rendered == 'true'
         env:
           VERSION:    ${{ needs.release.outputs.version }}
           BOT_NAME:   ${{ vars.BOT_NAME || 'devops-bot' }}
           BOT_EMAIL:  ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
         run: |
           set -euo pipefail
+          REPO_NAME=$(echo "$GITHUB_REPOSITORY" | cut -d/ -f2)
           git config user.name  "$BOT_NAME"
           git config user.email "$BOT_EMAIL"
-          git add Formula/
-          if ! git diff --staged --quiet; then
-            git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
-            # If the release bump landed between our rebase and now,
-            # pull + rebase then retry once before giving up.
-            if ! git push; then
-              git fetch origin main
-              git rebase origin/main
-              git push
-            fi
-          else
-            echo "no in-repo formula change"
+          git add "Formula/${REPO_NAME}.rb"
+          git commit -m "chore: update homebrew formula v${VERSION} with bottles [release-bot-skip]"
+          if ! git push; then
+            git fetch origin main
+            git rebase origin/main
+            git push
           fi
 
       - name: Sync formula to external tap repo
@@ -890,15 +907,11 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -uo pipefail  # NOT -e; we want to capture errors, not abort
-          # Skip when BREW_TAP_REPO is unset/empty.
           if [ -z "${TAP_REPO:-}" ]; then
             echo "BREW_TAP_REPO not set; skipping tap sync"
             exit 0
           fi
 
-          # Derive the tap URL host from github.server_url so this
-          # works on any Forgejo/Gitea host, not just forge.akinus21.com.
-          # The tap repo lives on the SAME host as this repo.
           TAP_HOST=$(echo "$GITHUB_SERVER_URL" | sed -E 's|^https?://||; s|/$||; s|:.*$||')
           TAP_URL="https://x-access-token:${TAP_TOKEN}@${TAP_HOST}/${TAP_REPO}.git"
           echo "tap clone URL host: ${TAP_HOST}"
@@ -942,7 +955,8 @@ jobs:
     if: |
       (needs.release.result == 'success' || needs.release.result == 'skipped') &&
       (needs.bottles.result == 'success' || needs.bottles.result == 'skipped')
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - name: Delete orphaned issue branches + toggle stale labels
         env:
@@ -954,13 +968,15 @@ jobs:
           GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          # Don't silently fall back to a placeholder URL; a wrong
-          # server would otherwise cause API calls to fail with
-          # connection errors while the job still reports green.
-          if [ -z "${GITHUB_SERVER_URL:-}" ] || [ "$GITHUB_SERVER_URL" = "http://forgejo:3000" ]; then
-            echo "::error::GITHUB_SERVER_URL is unset or defaulted to placeholder: '$GITHUB_SERVER_URL'"
-            echo "::error::tidy cannot talk to the Forgejo API. Check runner / Forgejo Actions configuration."
-            exit 1
+          if [ "$PLATFORM" = "forgejo" ]; then
+            # Don't silently fall back to a placeholder URL; a wrong
+            # server would otherwise cause API calls to fail with
+            # connection errors while the job still reports green.
+            if [ -z "${GITHUB_SERVER_URL:-}" ] || [ "$GITHUB_SERVER_URL" = "http://forgejo:3000" ]; then
+              echo "::error::GITHUB_SERVER_URL is unset or defaulted to placeholder: '$GITHUB_SERVER_URL'"
+              echo "::error::tidy cannot talk to the Forgejo API. Check runner / Forgejo Actions configuration."
+              exit 1
+            fi
           fi
           SERVER="$GITHUB_SERVER_URL"
 

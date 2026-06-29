@@ -1,4 +1,5 @@
 name: Level 2 — Devops
+run-name: "→ ${{ env.MAIN_BRANCH }} ← ${{ github.ref_name }}"
 
 on:
   push:
@@ -23,6 +24,8 @@ env:
   OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
   GITHUB_SERVER_URL:     ${{ github.server_url }}
   GITHUB_REPOSITORY:     ${{ github.repository }}
+  PLATFORM:              ${{ vars.PLATFORM || 'forgejo' }}
+  RUNNER_LABEL:         ${{ vars.RUNNER_LABEL || 'rust-ci' }}
 
 concurrency:
   group: level2-${{ github.ref }}
@@ -30,7 +33,8 @@ concurrency:
 
 jobs:
   build-iterate:
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -188,7 +192,8 @@ jobs:
   create-pr:
     needs: build-iterate
     if: needs.build-iterate.result == 'success'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - name: Open PR devops -> main
         env:
@@ -230,7 +235,8 @@ jobs:
   close-merged-issue:
     needs: create-pr
     if: needs.create-pr.result == 'success'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,5 +1,5 @@
 name: Level 3 — Issues
-
+run-name: "${{ github.event_name == 'issues' && github.event.issue.number || github.ref_name }}"
 on:
   issues:
     types: [opened, edited, labeled, unlabeled]
@@ -31,6 +31,8 @@ env:
   GITHUB_SERVER_URL:     ${{ github.server_url }}
   GITHUB_REPOSITORY:     ${{ github.repository }}
   OPENCODE_MODEL:        ${{ vars.OPENCODE_MODEL || '' }}
+  PLATFORM:              ${{ vars.PLATFORM || 'forgejo' }}
+  RUNNER_LABEL:          ${{ vars.RUNNER_LABEL || 'rust-ci' }}
 
 concurrency:
   # Group per-issue so label/comment/edit activity for the same issue
@@ -48,7 +50,8 @@ concurrency:
 jobs:
   label_check:
     if: github.event_name == 'issues'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     outputs:
       relevant: ${{ steps.check.outputs.relevant }}
     steps:
@@ -96,7 +99,8 @@ jobs:
   triage:
     needs: label_check
     if: github.event_name == 'issues' && needs.label_check.outputs.relevant == 'true'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     outputs:
       action: ${{ steps.parse.outputs.action }}
       branch_name: ${{ steps.parse.outputs.branch_name }}
@@ -268,7 +272,8 @@ jobs:
   comment:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'comment'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - name: Acknowledge
         env:
@@ -284,7 +289,8 @@ jobs:
   skip-notify:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'skip'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - name: Post skip reason
         env:
@@ -317,7 +323,8 @@ jobs:
   create-fix-branch:
     needs: triage
     if: github.event_name == 'issues' && needs.triage.outputs.action == 'fix'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -483,7 +490,7 @@ jobs:
             # can find this issue when the devops->main PR merges.
             # The Close issue + Open PR steps below use this output to
             # decide whether to act (skipped if the AI produced nothing).
-            git commit -m "fix(ai): Fixes #${{ github.event.issue.number }} [release-bot-skip]"
+            git commit -m "fix(ai): Issue #${{ github.event.issue.number }} — Fixes #${{ github.event.issue.number }} [release-bot-skip]"
             git push origin "$BRANCH"
             echo "pushed=true" >> "$GITHUB_OUTPUT"
           else
@@ -578,7 +585,8 @@ jobs:
 
   build-iterate:
     if: github.event_name == 'push'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -709,7 +717,7 @@ jobs:
             git config user.email "$BOT_EMAIL"
             git add -A
             if ! git diff --staged --quiet; then
-              git commit -m "fix(ci): AI build-fix iteration $iter"
+              git commit -m "fix(ci): ${{ github.ref_name }} iteration $iter"
               git push
             else
               echo "opencode produced no changes this iteration."
@@ -736,7 +744,8 @@ jobs:
   create-pr:
     needs: build-iterate
     if: github.event_name == 'push' && needs.build-iterate.result == 'success'
-    runs-on: rust-ci
+    runs-on: ${{ env.RUNNER_LABEL }}
+    container: ${{ env.PLATFORM == 'github' && 'ghcr.io/akinus21/rust-ci:latest' || '' }}
     steps:
       - name: Open PR issue-N -> devops
         env:
