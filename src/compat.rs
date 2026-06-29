@@ -155,8 +155,8 @@ mod tests {
     #[test]
     fn compat_list_matches_url_with_domain() {
         let list = CompatList::default();
-        // Should match because example.com contains a default domain or matches
-        assert!(!list.matches("https://claude.ai/chat"));
+        // Should match because claude.ai is in the default compat list
+        assert!(list.matches("https://claude.ai/chat"));
     }
 
     #[test]

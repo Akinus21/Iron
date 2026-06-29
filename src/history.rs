@@ -19,12 +19,22 @@ pub struct HistoryManager {
 
 impl HistoryManager {
     pub fn new() -> Self {
+        Self::new_impl(None)
+    }
+
+    pub fn new_in_memory() -> Self {
+        Self::new_impl(Some(Connection::open_in_memory().expect("Cannot open in-memory SQLite")))
+    }
+
+    fn new_impl(connection: Option<Connection>) -> Self {
         let path = Self::db_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let db = Connection::open(&path).unwrap_or_else(|_| {
-            Connection::open_in_memory().expect("Cannot open in-memory SQLite either")
+        let db = connection.unwrap_or_else(|| {
+            Connection::open(&path).unwrap_or_else(|_| {
+                Connection::open_in_memory().expect("Cannot open in-memory SQLite either")
+            })
         });
         let _ = db.execute_batch(
             "CREATE TABLE IF NOT EXISTS history (
@@ -50,7 +60,7 @@ impl HistoryManager {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs() as i64;
+            .as_millis() as i64;
         let _ = self.db.execute(
             "INSERT INTO history (url, title, last_visit, visit_count)
              VALUES (?1, ?2, ?3, 1)
@@ -168,11 +178,8 @@ impl Default for HistoryManager {
 mod tests {
     use super::*;
 
-    // Helper to create a HistoryManager with an in-memory SQLite database
     fn new_in_memory() -> HistoryManager {
-        let manager = HistoryManager::new();
-        // The new() already uses in-memory as fallback, so this should work
-        manager
+        HistoryManager::new_in_memory()
     }
 
     #[test]
@@ -216,7 +223,9 @@ mod tests {
     fn recent_returns_items_sorted_by_last_visit_desc() {
         let mut manager = new_in_memory();
         manager.add("https://first.com", Some("First"));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         manager.add("https://second.com", Some("Second"));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         manager.add("https://third.com", Some("Third"));
         let recent = manager.recent(10);
         // Most recent first

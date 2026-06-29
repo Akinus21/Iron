@@ -367,13 +367,13 @@ mod tests {
 
         let mut config = Config::default();
         config.normal.bindings.push(KeyBinding {
-            key: "f".to_string(),
+            key: "g".to_string(),
             modifier: vec!["ctrl".to_string(), "shift".to_string()],
-            action: "ctrl-shift-f".to_string(),
+            action: "ctrl-shift-g".to_string(),
         });
 
         // Ctrl alone should NOT match
-        let key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'g')) };
         let modifier = gdk::ModifierType::CONTROL_MASK;
 
         let binding = config.get_binding_by_keyval(key, &modifier);

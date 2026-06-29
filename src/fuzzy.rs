@@ -18,9 +18,9 @@ pub fn score(query: &str, target: &str) -> i32 {
     if let Some(pos) = t.find(&q) {
         let mut score = 1000i32;
         // Bonus for shorter targets (more precise match)
-        score -= t.len() as i32 / 10;
+        score -= (t.len() as i32) * 10;
         // Bonus for earlier match position
-        score -= pos as i32 / 5;
+        score -= pos as i32 * 20;
         // Extra bonus for match at start of string or after a separator
         if pos == 0 {
             score += 200;
@@ -42,7 +42,6 @@ pub fn score(query: &str, target: &str) -> i32 {
     let mut prev_was_boundary = true;
 
     if let Some(first_q) = q_chars.next() {
-        // Find first character
         while let Some(tc) = t_chars.next() {
             if tc == first_q {
                 score += if prev_was_boundary { 50 } else { 20 };
@@ -52,14 +51,12 @@ pub fn score(query: &str, target: &str) -> i32 {
             prev_was_boundary = is_word_boundary_char(tc);
         }
 
-        // Find remaining characters in order
         for qc in q_chars {
             let mut found = false;
             while let Some(tc) = t_chars.next() {
                 if tc == qc {
                     score += if prev_was_boundary { 50 } else { 20 };
                     consecutive += 1;
-                    // Bonus for consecutive matches
                     if consecutive > 1 {
                         score += consecutive * 10;
                     }
@@ -70,14 +67,13 @@ pub fn score(query: &str, target: &str) -> i32 {
                 consecutive = 0;
             }
             if !found {
-                return 0; // Could not match all query characters
+                return 0;
             }
         }
     }
 
     if score > 0 {
-        // Penalize for target length (shorter is better)
-        score -= t.len() as i32 / 20;
+        score -= (t.len() as i32) * 5;
         score.max(1)
     } else {
         0
