@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn remove_deletes_engine() {
         let mut registry = EngineRegistry::default();
-        assert!(registry.remove("google").is_some());
+        assert!(registry.remove("google"));
         assert!(registry.find("google").is_none());
     }
 

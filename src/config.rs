@@ -1,3 +1,4 @@
+use glib::translate::FromGlib;
 use gtk4;
 use serde::{Deserialize, Serialize};
 use crate::search::EngineRegistry;
@@ -340,7 +341,7 @@ mod tests {
         });
 
         // Create a Key for 'f' and Ctrl modifier
-        let key = gdk::Key::from_glib(b'f' as i32);
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
         let modifier = gdk::ModifierType::CONTROL_MASK;
 
         let binding = config.get_binding_by_keyval(key, &modifier);
@@ -353,7 +354,7 @@ mod tests {
         use gtk4::gdk;
 
         let config = Config::default();
-        let key = gdk::Key::from_glib(b'z' as i32); // 'z' key
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'z')) }; // 'z' key
         let modifier = gdk::ModifierType::CONTROL_MASK;
 
         let binding = config.get_binding_by_keyval(key, &modifier);
@@ -372,7 +373,7 @@ mod tests {
         });
 
         // Ctrl alone should NOT match
-        let key = gdk::Key::from_glib(b'f' as i32);
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
         let modifier = gdk::ModifierType::CONTROL_MASK;
 
         let binding = config.get_binding_by_keyval(key, &modifier);
