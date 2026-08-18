@@ -227,9 +227,8 @@ impl WebKitBrowserWrapper {
                 move |values| {
                     if let Some(payload) = values.get(1) {
                         if let Ok(jsc) = payload.get::<webkit6::javascriptcore::Value>() {
-                            if let Some(s) = jsc.to_str() {
-                                on_message(s.as_str());
-                            }
+                            let s = jsc.to_str();
+                            on_message(s.as_str());
                         }
                     }
                     None
