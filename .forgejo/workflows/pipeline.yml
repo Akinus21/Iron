@@ -244,7 +244,6 @@ jobs:
             license "MIT"
 
             bottle do
-              rebuild 1
               root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
               sha256 cellar: :any_skip_relocation, x86_64_linux: "PLACEHOLDER"
             end
@@ -273,6 +272,13 @@ jobs:
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
           sed -i "s|root_url \".*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+          # Self-heal: strip any leftover `rebuild N` line. The bottle
+          # filenames this pipeline uploads never include a rebuild
+          # number, so a formula that declares one causes brew to look
+          # for a "...bottle.N.tar.gz" file that doesn't exist (404).
+          # This also cleans up a formula that was already created
+          # with a stray rebuild line before this fix landed.
+          sed -i '/^[[:space:]]*rebuild [0-9]\+[[:space:]]*$/d' "$FORMULA_PATH"
           rm -f /tmp/tap/Formula/iron.rb.bak
           cat "$FORMULA_PATH"
           git config user.email "$BOT_EMAIL"
