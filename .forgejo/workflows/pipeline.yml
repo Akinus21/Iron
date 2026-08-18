@@ -212,7 +212,22 @@ jobs:
         run: |
           echo "Update homebrew formula step starting"
           GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
-          git clone "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
+          # Trim whitespace from repo vars/secrets before building the
+          # clone URL — a stray trailing space in BREW_TAP_REPO (easy
+          # to introduce via copy-paste into the Forgejo variable) has
+          # previously produced a malformed URL like ".../repo .git"
+          # that git/curl reject outright with a confusing error.
+          TAP_REPO_CLEAN=$(printf '%s' "${{ env.BREW_TAP_REPO }}" | xargs)
+          TAP_TOKEN_CLEAN=$(printf '%s' "${{ env.TAP_TOKEN }}" | xargs)
+          if [ -z "$TAP_REPO_CLEAN" ]; then
+            echo "ERROR: BREW_TAP_REPO is empty after trimming — check the repo variable in Settings > Actions > Variables"
+            exit 1
+          fi
+          if [ -z "$TAP_TOKEN_CLEAN" ]; then
+            echo "ERROR: TAP_TOKEN is empty — check the repo secret in Settings > Actions > Secrets"
+            exit 1
+          fi
+          git clone "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" /tmp/tap
           cd /tmp/tap
           FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
           if [ -z "$FORMULA_PATH" ]; then
@@ -233,7 +248,7 @@ jobs:
           git config user.name "$BOT_NAME"
           git add -A
           git commit -m "chore: bump iron to v$VER"
-          git push "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" main
+          git push "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" main
           echo "Formula updated and pushed"
 
       - name: Push
