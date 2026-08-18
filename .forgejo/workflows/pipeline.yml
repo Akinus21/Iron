@@ -229,12 +229,43 @@ jobs:
           fi
           git clone "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" /tmp/tap
           cd /tmp/tap
-          FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
-          if [ -z "$FORMULA_PATH" ]; then
-            echo "ERROR: Formula not found in tap"
-            exit 1
+          FORMULA_PATH="Formula/iron.rb"
+          if [ ! -f "$FORMULA_PATH" ]; then
+            echo "No existing formula at $FORMULA_PATH — creating one"
+            mkdir -p Formula
+            VER=${{ steps.version.outputs.NEW_VERSION }}
+            cat > "$FORMULA_PATH" << FORMULA_EOF
+          class Iron < Formula
+            desc "A GTK4 keyboard-driven web browser for BlueAK"
+            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER"
+            version "$VER"
+            sha256 "PLACEHOLDER"
+            license "MIT"
+
+            bottle do
+              rebuild 1
+              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
+              sha256 cellar: :any_skip_relocation, x86_64_linux: "PLACEHOLDER"
+            end
+
+            def install
+              bin.install "iron"
+            end
+
+            test do
+              # Iron has no --version/--help flag (it's a GTK GUI app
+              # with no headless CLI mode — running it here would try
+              # to open a display and hang in brew's test sandbox), so
+              # just verify the binary was installed correctly.
+              assert_predicate bin/"iron", :exist?
+              assert_predicate bin/"iron", :executable?
+            end
+          end
+          FORMULA_EOF
+            echo "Created formula skeleton — sed steps below will fill in real version/sha values"
           fi
-          echo "Found formula: $FORMULA_PATH"
+          echo "Using formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
           sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
