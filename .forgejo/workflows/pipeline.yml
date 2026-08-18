@@ -1,0 +1,273 @@
+name: Pipeline
+
+on:
+  push:
+    branches: [main, devops, "issue-*"]
+
+env:
+  GITHUB_TOKEN:       ${{ github.token }}
+  GITHUB_SERVER_URL:  ${{ github.server_url }}
+  GITHUB_REPOSITORY: ${{ github.repository }}
+  BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
+  BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
+  BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
+  BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
+  TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/devops'
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config --global user.email "$BOT_EMAIL"
+          git config --global user.name "$BOT_NAME"
+
+      - name: Install system dependencies
+        # Iron links against GTK4, libadwaita, WebKitGTK 6.0, and (on
+        # non-Windows targets) X11 — real system libraries `cargo
+        # build` cannot supply on its own. Package names below are
+        # Debian/Ubuntu; adjust if the rust-ci runner image is based
+        # on something else.
+        run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libx11-dev pkg-config) \
+          || (apt-get update -qq && apt-get install -y -qq \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libx11-dev pkg-config)
+
+      - name: Clean cache
+        run: |
+          cargo clean
+          rm -rf ~/.cargo/registry/cache
+
+      - name: Build
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo build --release 2>&1 | tee /tmp/build.log
+
+      - name: Test
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo test --release 2>&1 | tee /tmp/test.log
+
+  orchestrate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_LABEL || 'rust-ci' }}
+    outputs:
+      NEW_VERSION: ${{ steps.version.outputs.NEW_VERSION }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git
+        run: |
+          git config --global user.email "$BOT_EMAIL"
+          git config --global user.name "$BOT_NAME"
+
+      - name: Install system dependencies
+        run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libx11-dev pkg-config) \
+          || (apt-get update -qq && apt-get install -y -qq \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+            libx11-dev pkg-config)
+
+      - name: Clean cache
+        run: |
+          cargo clean
+          rm -rf ~/.cargo/registry/cache
+
+      - name: Get version
+        id: version
+        run: |
+          echo "Get version step starting"
+          git fetch origin main --tags
+          TAGS=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -20)
+          echo "Found tags: $TAGS"
+          if [ -n "$TAGS" ]; then
+            HIGHEST=$(echo "$TAGS" | head -1 | sed 's/^v//')
+          else
+            HIGHEST=$(grep '^version = ' Cargo.toml | cut -d'"' -f2)
+          fi
+          MAJOR=$(echo "$HIGHEST" | cut -d. -f1)
+          MINOR=$(echo "$HIGHEST" | cut -d. -f2)
+          PATCH=$(echo "$HIGHEST" | cut -d. -f3)
+          NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          while git ls-remote --tags origin "v$NEW_VERSION" 2>/dev/null | grep -q "v$NEW_VERSION"; do
+            echo "Tag v$NEW_VERSION exists on remote, incrementing..."
+            PATCH=$((PATCH + 1))
+            NEW_VERSION="${MAJOR}.${MINOR}.$PATCH"
+          done
+          echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $NEW_VERSION"
+
+      - name: Update Cargo.toml and commit BEFORE build
+        run: |
+          echo "Update Cargo.toml step starting"
+          sed -i '/^\[package\]/,/^\[/ { s/^version = ".*"/version = "${{ steps.version.outputs.NEW_VERSION }}"/ }' Cargo.toml
+          grep '^version = ' Cargo.toml
+          git add -A
+          git commit -m "chore: bump version to v${{ steps.version.outputs.NEW_VERSION }}"
+          git tag "v${{ steps.version.outputs.NEW_VERSION }}"
+
+      - name: Build
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo build --release 2>&1 | tee /tmp/build.log
+
+      - name: Test
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo test --release 2>&1 | tee /tmp/test.log
+
+      # No runtime smoke test here: Iron is a GTK/libadwaita GUI app
+      # with no --version or headless CLI mode (see src/main.rs — it
+      # just builds a window on activate). Running the binary on a
+      # display-less CI runner would try to open a display and
+      # hang/fail rather than exit cleanly, so build + test passing
+      # is the correctness bar for this pipeline.
+
+      - name: Generate release notes
+        run: |
+          echo "Generate notes step starting"
+          git log --oneline -30 > /tmp/notes.txt
+
+      - name: Create release
+        run: |
+          echo "Create release step starting"
+          NOTES=$(cat /tmp/notes.txt | tr '\n' '|')
+          curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag_name\":\"v${{ steps.version.outputs.NEW_VERSION }}\",\"name\":\"v${{ steps.version.outputs.NEW_VERSION }}\",\"body\":\"$NOTES\"}"
+
+      - name: Upload artifact
+        run: |
+          echo "Upload artifact step starting"
+          UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
+            -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
+          curl -s -X POST "$UPLOAD_URL?name=iron-v${{ steps.version.outputs.NEW_VERSION }}" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@target/release/iron"
+
+      - name: Build bottle
+        if: env.BREW_TAP_ENABLED == 'true'
+        # x86_64 only. Unlike a pure-Rust CLI (see anvil's pipeline),
+        # cross-compiling a GTK4/libadwaita/WebKitGTK app to arm64
+        # needs a full aarch64 sysroot with those libraries' -dev
+        # packages and a matching pkg-config setup — apt's
+        # gcc-aarch64-linux-gnu alone doesn't provide that. Not
+        # attempting it here; add an arm64_linux job later if a
+        # proper cross sysroot (or a native arm64 runner) is set up.
+        run: |
+          echo "Build bottle step starting"
+          mkdir -p /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin
+          cp target/release/iron /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin/
+          chmod +x /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin/iron
+          tar czf /tmp/iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz -C /tmp/bottles iron
+          echo "x86_64 bottle created"
+
+      - name: Compute shasum
+        if: env.BREW_TAP_ENABLED == 'true'
+        id: shasums
+        run: |
+          echo "Compute shasum step starting"
+          X86_64_SHA=$(shasum -a 256 /tmp/iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz | cut -d' ' -f1)
+          echo "X86_64_SHA=$X86_64_SHA" >> $GITHUB_OUTPUT
+          echo "x86_64: $X86_64_SHA"
+
+      - name: Upload bottle
+        if: env.BREW_TAP_ENABLED == 'true'
+        run: |
+          echo "Upload bottle step starting"
+          UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
+            -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
+          curl -s -X POST "$UPLOAD_URL?name=iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz" \
+            -H "Authorization: token $GITHUB_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @/tmp/iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz
+          echo "Bottle uploaded"
+
+      - name: Update homebrew formula
+        if: env.BREW_TAP_ENABLED == 'true'
+        run: |
+          echo "Update homebrew formula step starting"
+          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          git clone "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
+          cd /tmp/tap
+          FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
+          if [ -z "$FORMULA_PATH" ]; then
+            echo "ERROR: Formula not found in tap"
+            exit 1
+          fi
+          echo "Found formula: $FORMULA_PATH"
+          VER=${{ steps.version.outputs.NEW_VERSION }}
+          sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
+          sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
+          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
+          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+          sed -i "s|root_url \".*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+          rm -f /tmp/tap/Formula/iron.rb.bak
+          cat "$FORMULA_PATH"
+          git config user.email "$BOT_EMAIL"
+          git config user.name "$BOT_NAME"
+          git add -A
+          git commit -m "chore: bump iron to v$VER"
+          git push "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" main
+          echo "Formula updated and pushed"
+
+      - name: Push
+        id: push
+        run: |
+          echo "Push step starting"
+          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
+
+          echo "=== Pushing main ===" > /tmp/push.log
+          git push origin HEAD:main >> /tmp/push.log 2>&1
+          MAIN_RESULT=$?
+          echo "Main push exit code: $MAIN_RESULT" >> /tmp/push.log
+
+          if [ $MAIN_RESULT -ne 0 ]; then
+            echo "PUSH_FAILED=true" >> $GITHUB_OUTPUT
+            cat /tmp/push.log
+            exit 1
+          fi
+          echo "Push completed"
+
+      - name: Notify issue authors
+        if: success()
+        run: |
+          echo "Checking for issue references in commits..."
+          git log --oneline -20 | while read line; do
+            echo "Checking: $line"
+            if echo "$line" | grep -qE '(closes|fixes|resolves)\s+#([0-9]+)'; then
+              ISSUE_NUM=$(echo "$line" | grep -oE '#([0-9]+)' | grep -oE '[0-9]+' | tail -1)
+              echo "Found issue reference: #$ISSUE_NUM"
+              COMMENT_BODY="✅ **This issue has been addressed in release v${{ steps.version.outputs.NEW_VERSION }}!**\n\nThe fix has been released. Please test and let us know if it works for you."
+              curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUM/comments" \
+                -H "Authorization: token $GITHUB_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d "{\"body\": \"$COMMENT_BODY\"}"
+              echo "Notified issue #$ISSUE_NUM"
+            fi
+          done
