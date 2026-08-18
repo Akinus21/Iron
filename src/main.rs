@@ -8,6 +8,7 @@ pub mod find;
 pub mod fuzzy;
 pub mod hints;
 pub mod history;
+pub mod input_mode;
 pub mod noctalia;
 pub mod recolor;
 pub mod search;
@@ -198,6 +199,14 @@ fn build_window(
     let hints: Rc<RefCell<HintManager>> = Rc::new(RefCell::new(HintManager::new()));
     let cmd_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let find_overlay: Rc<RefCell<FindOverlay>> = Rc::new(RefCell::new(FindOverlay::new()));
+    let input_mode = crate::input_mode::InputMode::new();
+
+    {
+        let input_mode_bridge = input_mode.clone();
+        browser.setup_input_mode_bridge(move |msg| {
+            input_mode_bridge.handle_bridge_message(msg);
+        });
+    }
 
     let noctalia_provider = CssProvider::new();
     tm.borrow().apply_gtk_css(&noctalia_provider);
@@ -216,6 +225,7 @@ fn build_window(
     let cfg_clone = cfg.clone();
     let app_clone = app.clone();
     let find_overlay_clone = find_overlay.clone();
+    let input_mode_clone = input_mode.clone();
     let overlay_clone = overlay.clone();
     let download_mgr_clone = download_mgr.clone();
     let history_mgr_clone = history_mgr.clone();
@@ -228,6 +238,16 @@ fn build_window(
 
     let browser_watch = browser.clone();
     let key_ctl = EventControllerKey::new();
+    // CAPTURE phase (not the default Bubble/Target) is what makes this
+    // work at all: it means this controller sees every keypress
+    // BEFORE it's dispatched down to the focused child widget — in
+    // particular, before WebKit's own internal handling for a
+    // focused DOM input element gets a chance to consume it. Without
+    // this, a page that calls `.focus()` on an input (autofocus)
+    // silently steals all subsequent keystrokes with no way back,
+    // since WebKit would swallow them before they ever reached this
+    // controller.
+    key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     key_ctl.connect_key_pressed(move |_, keyval, _keycode, modifier| {
         let hints_active = hints_clone.borrow().active;
         cfg_clone.borrow_mut().reload();
@@ -290,10 +310,38 @@ fn build_window(
             }
         }
 
+        // Insert mode: while active, let keys fall through to the
+        // page (so typing into a field works normally) except
+        // Escape, which exits back to normal mode and blurs whatever
+        // the page has focused. This check runs before the general
+        // keybinding dispatch below, so insert mode takes priority
+        // over Iron's own shortcuts while it's active — matching the
+        // vim convention that insert mode "owns" the keyboard until
+        // you explicitly leave it.
+        if input_mode_clone.is_active() {
+            match keyval {
+                gdk::Key::Escape => {
+                    input_mode_clone.deactivate(&browser_ref);
+                    return glib::Propagation::Stop;
+                }
+                _ => {
+                    return glib::Propagation::Proceed;
+                }
+            }
+        }
+
         if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
             match binding.action.as_str() {
                 "hint" => {
                     hints_clone.borrow_mut().activate(&browser);
+                    return glib::Propagation::Stop;
+                }
+                "insert" => {
+                    input_mode_clone.activate();
+                    // Consume the "i" keypress itself — the page
+                    // shouldn't see a literal "i" typed wherever
+                    // focus happens to land the moment insert mode
+                    // starts.
                     return glib::Propagation::Stop;
                 }
                 "command" => {

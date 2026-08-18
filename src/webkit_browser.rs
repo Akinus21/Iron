@@ -198,4 +198,56 @@ impl WebKitBrowserWrapper {
         }
         self.execute_js("if(window.__iron_recolor_deactivate) window.__iron_recolor_deactivate();");
     }
+
+    /// Registers the JS→Rust bridge used by input_mode.rs to detect
+    /// genuine (isTrusted) clicks into editable page elements, and
+    /// re-injects the listener script after every navigation (it's
+    /// deliberately NOT a persistent UserScript via the content
+    /// manager's script list, since `disable_recolor()` above wipes
+    /// that list wholesale with `remove_all_scripts()` and would take
+    /// this out with it).
+    ///
+    /// NOTE: the exact WebKitGTK 6.0 / webkit6-rs signal shape for
+    /// script-message-received (payload type, and whether the message
+    /// name is a connect-time filter vs. a detailed-signal suffix)
+    /// could not be verified against the real crate in this
+    /// environment (no system WebKitGTK/GTK4 dev libraries available
+    /// to build against). Verify this compiles and fires correctly
+    /// against your actual webkit6 crate version before relying on
+    /// it — the capture-phase key handling in main.rs works
+    /// independently of this and is the part to trust first.
+    pub fn setup_input_mode_bridge<F: Fn(&str) + 'static>(&self, on_message: F) {
+        if let Some(ucm) = self.web_view.user_content_manager() {
+            ucm.register_script_message_handler("iron_input_mode", None);
+
+            use glib::object::ObjectExt;
+            ucm.connect_local(
+                "script-message-received::iron_input_mode",
+                false,
+                move |values| {
+                    if let Some(payload) = values.get(1) {
+                        if let Ok(jsc) = payload.get::<webkit6::javascriptcore::Value>() {
+                            if let Some(s) = jsc.to_str() {
+                                on_message(s.as_str());
+                            }
+                        }
+                    }
+                    None
+                },
+            );
+        }
+
+        let web_view = self.web_view.clone();
+        self.web_view.connect_load_changed(move |_, load_event| {
+            if load_event == webkit6::LoadEvent::Finished {
+                let _ = web_view.evaluate_javascript(
+                    crate::input_mode::InputMode::BRIDGE_SCRIPT,
+                    None,
+                    None,
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+            }
+        });
+    }
 }

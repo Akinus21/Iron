@@ -246,6 +246,11 @@ impl Default for Config {
                         modifier: vec!["shift".to_string()],
                         action: "command".to_string(),
                     },
+                    KeyBinding {
+                        key: "i".to_string(),
+                        modifier: vec![],
+                        action: "insert".to_string(),
+                    },
                 ],
             },
             search: crate::search::EngineRegistry::default(),
