@@ -248,7 +248,7 @@ impl Default for Config {
                     },
                     KeyBinding {
                         key: "i".to_string(),
-                        modifier: vec![],
+                        modifier: vec!["ctrl".to_string()],
                         action: "insert".to_string(),
                     },
                 ],

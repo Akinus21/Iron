@@ -9,10 +9,14 @@
 //!
 //! "Insert mode" is the escape hatch: while active, keypresses (other
 //! than Escape) are allowed to fall through to the page as normal, so
-//! typing into a field works exactly as expected. It's entered only
-//! by a deliberate user action — the `i` binding, or a genuine
-//! (`isTrusted`) click on an editable element — never by a page
-//! calling `.focus()` programmatically on its own.
+//! typing into a field works exactly as expected. It's entered by:
+//! - Ctrl+i: focuses the first eligible input field on the page and
+//!   enters insert mode in one step (see FOCUS_FIRST_INPUT_SCRIPT) —
+//!   the primary, self-sufficient entry point; doesn't depend on any
+//!   click ever happening.
+//! - a genuine (`isTrusted`) click on an editable element, detected
+//!   via BRIDGE_SCRIPT — never by a page calling `.focus()`
+//!   programmatically on its own (isTrusted is false for that).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -57,11 +61,18 @@ impl InputMode {
         self.active.get()
     }
 
-    /// Enters insert mode. Does not itself focus anything — for the
-    /// explicit `i` binding, the user is expected to already be
-    /// looking at (or about to click) the field they want to type
-    /// into. Auto-entry from a real click is handled separately via
-    /// `handle_bridge_message`.
+    /// Enters insert mode and focuses the first eligible input field
+    /// on the page, so Ctrl+i alone is enough to start typing — no
+    /// Tab-hunting for the right field, and no dependency on the
+    /// click-detection bridge ever having fired.
+    pub fn activate_and_focus_first(&self, browser: &WebKitBrowserWrapper) {
+        self.set(true);
+        browser.execute_js(Self::FOCUS_FIRST_INPUT_SCRIPT);
+    }
+
+    /// Enters insert mode without focusing anything — used when a
+    /// field is already focused (e.g. the click-detection bridge
+    /// already fired) and we just need to flip the mode flag.
     pub fn activate(&self) {
         self.set(true);
     }
@@ -75,6 +86,47 @@ impl InputMode {
             "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
         );
     }
+
+    /// JS run on demand (via activate_and_focus_first) to find the
+    /// first visible, enabled, editable element in DOM order and
+    /// focus it. Shares the same editability definition as
+    /// BRIDGE_SCRIPT below, intentionally kept separate/duplicated
+    /// rather than factored into one shared helper, since these two
+    /// scripts are injected at different times (this one on-demand,
+    /// BRIDGE_SCRIPT once per page load) and keeping them independent
+    /// avoids ordering dependencies between the two injections.
+    pub const FOCUS_FIRST_INPUT_SCRIPT: &'static str = r#"
+(function() {
+    function isEditable(el) {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA') return true;
+        if (tag === 'SELECT') return true;
+        if (tag === 'INPUT') {
+            const t = (el.type || 'text').toLowerCase();
+            return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(t);
+        }
+        return false;
+    }
+    function isVisible(el) {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (el.offsetWidth === 0 && el.offsetHeight === 0) return false;
+        return true;
+    }
+    const candidates = document.querySelectorAll(
+        'input, textarea, select, [contenteditable="true"], [contenteditable=""]'
+    );
+    for (const el of candidates) {
+        if (el.disabled || el.readOnly) continue;
+        if (!isEditable(el)) continue;
+        if (!isVisible(el)) continue;
+        el.focus();
+        break;
+    }
+})();
+"#;
 
     /// JS installed on every page load to detect *genuine* user
     /// clicks (event.isTrusted) landing on an editable element, and

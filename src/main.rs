@@ -435,11 +435,10 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 "insert" => {
-                    input_mode_clone.activate();
-                    // Consume the "i" keypress itself — the page
-                    // shouldn't see a literal "i" typed wherever
-                    // focus happens to land the moment insert mode
-                    // starts.
+                    input_mode_clone.activate_and_focus_first(&browser_ref);
+                    // Consume the Ctrl+i keypress itself — the page
+                    // shouldn't see it once we're about to hand it
+                    // keyboard control.
                     return glib::Propagation::Stop;
                 }
                 "command" => {
