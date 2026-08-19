@@ -323,7 +323,7 @@ fn build_window(
         // (typing, Tab-completion, their own Enter/activate signal).
         // Gate on focus: if the webview itself doesn't currently hold
         // focus, step out of the way immediately.
-        let focused_is_webview = gtk4::prelude::RootExt::focus_widget(&window_clone)
+        let focused_is_webview = gtk4::prelude::RootExt::focus(&window_clone)
             .map(|w| w == browser_ref.widget)
             .unwrap_or(false);
         if !focused_is_webview {
