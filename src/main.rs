@@ -226,6 +226,7 @@ fn build_window(
 
     let hints: Rc<RefCell<HintManager>> = Rc::new(RefCell::new(HintManager::new()));
     let cmd_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+    let settings_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let find_overlay: Rc<RefCell<FindOverlay>> = Rc::new(RefCell::new(FindOverlay::new()));
     let input_mode = crate::input_mode::InputMode::new();
 
@@ -285,6 +286,7 @@ fn build_window(
 
     let hints_clone = hints.clone();
     let cmd_overlay_clone = cmd_overlay.clone();
+    let settings_overlay_clone = settings_overlay.clone();
     let window_clone = window.clone();
     let browser_ref = browser.clone();
     let cfg_clone = cfg.clone();
@@ -314,6 +316,21 @@ fn build_window(
     // controller.
     key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     key_ctl.connect_key_pressed(move |_, keyval, _keycode, modifier| {
+        // Settings overlay close: checked first, ahead of the focus
+        // gate below, so it's guaranteed to fire regardless of
+        // whatever GTK's focus-chain happens to be doing — mirrors
+        // the same reliable pattern already used for hints/find
+        // (tracked as shared state, checked at the window level)
+        // rather than depending on a widget-local key controller and
+        // grab_focus() interacting correctly with the capture-phase
+        // change below.
+        if keyval == gdk::Key::Escape {
+            if let Some(box_widget) = settings_overlay_clone.borrow_mut().take() {
+                box_widget.unparent();
+                return glib::Propagation::Stop;
+            }
+        }
+
         // Capture phase means this runs before ANY focused widget in
         // the window sees the key — not just the webview, but also
         // Iron's own GTK widgets (the `:command` palette entry,
@@ -585,6 +602,7 @@ fn build_window(
                     let app_for_cmd = app_clone.clone();
                     let find_overlay_cmd = find_overlay_clone.clone();
                     let overlay_cmd = overlay_clone.clone();
+                    let settings_overlay_cmd = settings_overlay_clone.clone();
                     let download_mgr_cmd = download_mgr_clone.clone();
                     let session_mgr_cmd = session_mgr_clone.clone();
                     let history_mgr_cmd = history_mgr_clone.clone();
@@ -673,16 +691,15 @@ fn build_window(
                                         bar.unparent();
                                     }
                                     let settings_box = settings::show_settings_overlay(&overlay_cmd, cfg_cmd.clone(), &browser_cmd);
-                                    let settings_key_ctl = EventControllerKey::new();
-                                    let settings_box_esc = settings_box.clone();
-                                    settings_key_ctl.connect_key_pressed(move |_, k, _, _| {
-                                        if k == gdk::Key::Escape {
-                                            settings_box_esc.unparent();
-                                            return glib::Propagation::Stop;
-                                        }
-                                        glib::Propagation::Proceed
-                                    });
-                                    settings_box.add_controller(settings_key_ctl);
+                                    // Escape-to-close is handled centrally at the
+                                    // window level (checked first, ahead of the
+                                    // capture-phase focus gate) rather than via a
+                                    // widget-local controller here — same
+                                    // reliable pattern as hints/find, not
+                                    // dependent on grab_focus() correctly
+                                    // threading through to a bubble-phase
+                                    // handler on this specific box.
+                                    *settings_overlay_cmd.borrow_mut() = Some(settings_box.clone());
                                     settings_box.grab_focus();
                                 }
                                 command::Command::NewWindowOpen(url) => {
