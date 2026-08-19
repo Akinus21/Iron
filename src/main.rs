@@ -187,7 +187,7 @@ fn build_window(
         eprintln!("[Download] WebView has no network session, falling back to session_mgr");
         session_mgr.borrow().network_session_clone()
     });
-    DownloadManager::attach(&wv_network_session, download_mgr.clone(), &browser);
+    DownloadManager::attach(&wv_network_session, download_mgr.clone(), &browser, &window);
 
     history_mgr.borrow_mut().add(&url, Some("Loading..."));
 
@@ -237,6 +237,10 @@ fn build_window(
             input_mode_bridge.handle_bridge_message(msg);
         });
     }
+
+    browser.setup_file_chooser(
+        gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()),
+    );
 
     // Insert-mode indicator: intentionally shows nothing at all in
     // normal mode (the common case) and only appears as a small

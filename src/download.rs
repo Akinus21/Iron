@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gio::{Notification, prelude::*};
+use gtk4::prelude::Cast;
 use webkit6::{Download, NetworkSession};
 
 pub struct DownloadItem {
@@ -22,21 +23,30 @@ impl DownloadManager {
     }
 
     /// Attach to the `NetworkSession` to receive download-started signals.
+    /// `parent_window` is used to show the native "Save File" picker for
+    /// each download's destination.
     pub fn attach(
         session: &NetworkSession,
         mgr: Rc<RefCell<DownloadManager>>,
         browser: &crate::webkit_browser::WebKitBrowserWrapper,
+        parent_window: &(impl gtk4::prelude::IsA<gtk4::Window> + Clone),
     ) {
         let mgr_clone = mgr.clone();
         let browser_clone = browser.clone();
+        // Upcast once here to a concrete gtk4::Window so it can be
+        // stored/cloned into closures below with a definite type —
+        // the generic `impl IsA<Window>` parameter only exists for
+        // this call site's convenience (accepting adw::ApplicationWindow
+        // directly, no explicit caller-side upcast needed).
+        let window_clone = parent_window.clone().upcast::<gtk4::Window>();
         session.connect_download_started(move |_session, dl| {
             browser_clone.go_back();
-            DownloadManager::handle_download(dl, mgr_clone.clone());
+            DownloadManager::handle_download(dl, mgr_clone.clone(), window_clone.clone());
         });
         eprintln!("Download handler attached");
     }
 
-    fn handle_download(dl: &Download, mgr: Rc<RefCell<DownloadManager>>) {
+    fn handle_download(dl: &Download, mgr: Rc<RefCell<DownloadManager>>, parent_window: gtk4::Window) {
         eprintln!("[Download] handle_download called for {}", dl.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default());
         dl.set_allow_overwrite(true);
 
@@ -46,20 +56,58 @@ impl DownloadManager {
             let filename = sanitize_filename(suggested);
             let downloads = dirs::download_dir()
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            let dest = downloads.join(&filename);
-            let dest = uniquify(&dest);
-            let dest_str = dest.to_string_lossy().to_string();
-            dl.set_destination(&dest_str);
-            eprintln!("[Download] destination set to: {}", dest_str);
-            
-            let item = DownloadItem {
-                filename: filename.clone(),
-                path: dest_str,
-                done: false,
-                failed: false,
-                progress: 0.0,
-            };
-            mgr_decide.borrow_mut().items.push(item);
+
+            // decide-destination is a synchronous WebKit signal, but
+            // showing a native file picker is inherently async. Per
+            // WebKit's documented pattern for this: return `true` here
+            // (meaning "I'm handling this — don't apply your default
+            // behavior"), and call dl.set_destination() later,
+            // whenever the async dialog actually resolves. The
+            // download stays pending (not writing anywhere) until
+            // set_destination() is called.
+            let dialog = gtk4::FileDialog::builder()
+                .title("Save File")
+                .initial_folder(&gio::File::for_path(&downloads))
+                .initial_name(&filename)
+                .build();
+
+            let mgr_save = mgr_decide.clone();
+            let dl_save = dl.clone();
+            dialog.save(
+                Some(&parent_window),
+                gio::Cancellable::NONE,
+                move |result| {
+                    match result {
+                        Ok(file) => {
+                            if let Some(path) = file.path() {
+                                let dest_str = path.to_string_lossy().to_string();
+                                let final_filename = path
+                                    .file_name()
+                                    .map(|f| f.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| filename.clone());
+                                dl_save.set_destination(&dest_str);
+                                eprintln!("[Download] destination set to: {}", dest_str);
+                                let item = DownloadItem {
+                                    filename: final_filename,
+                                    path: dest_str,
+                                    done: false,
+                                    failed: false,
+                                    progress: 0.0,
+                                };
+                                mgr_save.borrow_mut().items.push(item);
+                            } else {
+                                eprintln!("[Download] picked file has no path — cancelling");
+                                dl_save.cancel();
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[Download] save dialog cancelled/failed: {}", e);
+                            dl_save.cancel();
+                        }
+                    }
+                },
+            );
+
             true
         });
 
