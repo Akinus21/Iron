@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gio::{Notification, prelude::*};
-use gtk4::prelude::Cast;
+use gtk4::prelude::*;
 use webkit6::{Download, NetworkSession};
 
 pub struct DownloadItem {

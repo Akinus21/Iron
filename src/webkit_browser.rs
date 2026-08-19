@@ -310,7 +310,7 @@ impl WebKitBrowserWrapper {
     pub fn setup_file_chooser(&self, parent_window: gtk4::Window) {
         use webkit6::prelude::WebViewExt;
         self.web_view.connect_run_file_chooser(move |_wv, request| {
-            let multiple = request.select_multiple();
+            let multiple = request.selects_multiple();
             let request_owned = request.clone();
 
             if multiple {
