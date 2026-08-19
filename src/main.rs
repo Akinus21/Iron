@@ -455,6 +455,19 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 _ => {
+                    // Repeated presses of whichever key is bound to
+                    // "insert" (Ctrl+i by default) cycle focus to the
+                    // next writable field instead of falling through
+                    // to the page — checked here, ahead of the
+                    // catch-all Proceed below, so it takes priority
+                    // over whatever the page would otherwise do with
+                    // that keystroke.
+                    if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
+                        if binding.action == "insert" {
+                            input_mode_clone.focus_next(&browser_ref);
+                            return glib::Propagation::Stop;
+                        }
+                    }
                     return glib::Propagation::Proceed;
                 }
             }

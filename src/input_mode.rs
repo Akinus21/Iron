@@ -87,6 +87,18 @@ impl InputMode {
         );
     }
 
+    /// Moves focus to the next eligible input field, cycling back to
+    /// the first once the end of the list is reached. Called when
+    /// the "insert" binding (Ctrl+i by default) is pressed again
+    /// while insert mode is already active, so repeated presses walk
+    /// through every writable field on the page — deliberately NOT
+    /// bound to Tab, since Tab must still behave like a normal
+    /// browser Tab (visiting links/buttons too) whenever the page,
+    /// not Iron, is driving focus.
+    pub fn focus_next(&self, browser: &WebKitBrowserWrapper) {
+        browser.execute_js(Self::FOCUS_NEXT_INPUT_SCRIPT);
+    }
+
     /// JS run on demand (via activate_and_focus_first) to find the
     /// first visible, enabled, editable element in DOM order and
     /// focus it. Shares the same editability definition as
@@ -125,6 +137,46 @@ impl InputMode {
         el.focus();
         break;
     }
+})();
+"#;
+
+    /// JS run on demand (via focus_next) to advance focus from
+    /// whichever candidate is currently focused (if any) to the next
+    /// one in DOM order, wrapping around to the first when the
+    /// currently-focused element is the last candidate or isn't a
+    /// candidate at all (e.g. focus got knocked off the field
+    /// somehow) — same eligibility rules as FOCUS_FIRST_INPUT_SCRIPT.
+    pub const FOCUS_NEXT_INPUT_SCRIPT: &'static str = r#"
+(function() {
+    function isEditable(el) {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA') return true;
+        if (tag === 'SELECT') return true;
+        if (tag === 'INPUT') {
+            const t = (el.type || 'text').toLowerCase();
+            return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(t);
+        }
+        return false;
+    }
+    function isVisible(el) {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (el.offsetWidth === 0 && el.offsetHeight === 0) return false;
+        return true;
+    }
+    const candidates = Array.from(document.querySelectorAll(
+        'input, textarea, select, [contenteditable="true"], [contenteditable=""]'
+    )).filter(function(el) {
+        return !el.disabled && !el.readOnly && isEditable(el) && isVisible(el);
+    });
+    if (candidates.length === 0) return;
+    const current = document.activeElement;
+    const idx = candidates.indexOf(current);
+    const next = candidates[(idx + 1) % candidates.length];
+    next.focus();
+    if (next.select && next.tagName === 'INPUT') { /* leave text as-is, just focus */ }
 })();
 "#;
 
