@@ -122,6 +122,17 @@ jobs:
       - name: Update Cargo.toml and commit BEFORE build
         run: |
           echo "Update Cargo.toml step starting"
+          # Sync to the true current tip of main before committing —
+          # without this, a re-run of an already-succeeded job builds
+          # its version-bump commit on top of a now-stale checkout
+          # (the earlier run's own bump commit already advanced main
+          # past it), and the final push fails as non-fast-forward
+          # even though every prior step showed green. This must run
+          # after version computation above (which reads existing
+          # tags) but before editing the manifest, so the new commit's
+          # parent is always the real current tip.
+          git fetch origin main
+          git reset --hard origin/main
           sed -i '/^\[package\]/,/^\[/ { s/^version = ".*"/version = "${{ steps.version.outputs.NEW_VERSION }}"/ }' Cargo.toml
           grep '^version = ' Cargo.toml
           git add -A
