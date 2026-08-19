@@ -243,6 +243,19 @@ fn build_window(
     );
     browser.setup_new_window_handler();
 
+    {
+        let history_mgr_nav = history_mgr.clone();
+        browser.connect_navigation(move |url, title| {
+            history_mgr_nav.borrow_mut().add(&url, title.as_deref());
+        });
+    }
+    {
+        let history_mgr_title = history_mgr.clone();
+        browser.connect_title_changed(move |url, title| {
+            history_mgr_title.borrow_mut().update_title(&url, &title);
+        });
+    }
+
     // Insert-mode indicator: intentionally shows nothing at all in
     // normal mode (the common case) and only appears as a small
     // corner badge while insert mode is active, so it never competes
@@ -676,7 +689,59 @@ fn build_window(
                     });
 
                     let cmd_overlay_inner = cmd_overlay_clone.clone();
+                    let activate_cmd_list = cmd_list_widget.clone();
+                    let activate_hist_list = hist_list_widget.clone();
+                    let activate_state = state.clone();
                     entry.connect_activate(move |e| {
+                        // Guard against a possible race between this
+                        // native Entry "activate" signal and the
+                        // custom EventControllerKey's own Return
+                        // handler below (entry_key_ctl) — if there's
+                        // a keyboard-navigated selection pending, do
+                        // the same "populate, don't execute" fill
+                        // here too, rather than trusting that the
+                        // other handler's Propagation::Stop reliably
+                        // wins the race and suppresses this signal
+                        // from firing on the same keypress.
+                        {
+                            let st = activate_state.borrow();
+                            let navigated = match st.active {
+                                OverlaySection::Command => st.cmd_navigated && st.selected_cmd >= 0,
+                                OverlaySection::History => st.hist_navigated && st.selected_hist >= 0,
+                            };
+                            if navigated {
+                                let action = match st.active {
+                                    OverlaySection::Command => {
+                                        cmd_name_at_index(&activate_cmd_list, st.selected_cmd).map(|name| {
+                                            if command::is_url_command(&name) {
+                                                format!("{} ", name)
+                                            } else {
+                                                name
+                                            }
+                                        })
+                                    }
+                                    OverlaySection::History => {
+                                        hist_url_at_index(&activate_hist_list, st.selected_hist).map(|url| {
+                                            let text = e.text().to_string();
+                                            if let Some(pos) = text.find(' ') {
+                                                format!("{} {}", &text[..pos], url)
+                                            } else {
+                                                url
+                                            }
+                                        })
+                                    }
+                                };
+                                drop(st);
+                                if let Some(new_text) = action {
+                                    e.set_text(&new_text);
+                                    e.set_position(-1);
+                                    activate_state.borrow_mut().cmd_navigated = false;
+                                    activate_state.borrow_mut().hist_navigated = false;
+                                }
+                                return;
+                            }
+                        }
+
                         let text = e.text().to_string();
                         let compat = compat_mgr_cmd.clone();
                         let input = CommandInput::new(&text);
