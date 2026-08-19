@@ -241,6 +241,7 @@ fn build_window(
     browser.setup_file_chooser(
         gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()),
     );
+    browser.setup_new_window_handler();
 
     // Insert-mode indicator: intentionally shows nothing at all in
     // normal mode (the common case) and only appears as a small

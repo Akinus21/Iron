@@ -374,4 +374,43 @@ impl WebKitBrowserWrapper {
             true
         });
     }
+
+    /// Handles WebKit's `create` signal, which fires when a page
+    /// tries to open a new window/tab (`target="_blank"`, JS
+    /// `window.open()`, etc). Without handling this at all, WebKit
+    /// has nowhere to navigate the request and silently does
+    /// nothing — which is exactly what "download" links routed
+    /// through an intermediate page/new-tab look like from the
+    /// outside: click, and nothing visibly happens.
+    ///
+    /// This doesn't open a real Iron window for it. It creates a
+    /// "related" WebView (sharing this view's process/NetworkSession
+    /// via WebKit's related-view mechanism) purely as a navigation
+    /// target for WebKit to use internally — never attached to any
+    /// GTK container, never shown. If that navigation turns out to
+    /// be an actual page, it'll just sit there invisibly (a real
+    /// popup-window feature is future work, out of scope for what
+    /// was asked). If it's a download (the common case for
+    /// "download" links using target="_blank"), the shared
+    /// NetworkSession's already-connected `download-started` handler
+    /// (see download.rs) picks it up exactly like a same-window
+    /// download would.
+    ///
+    /// NOTE: could not compile-verify this against the real webkit6
+    /// crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
+    /// available to build against) — same limitation as the other
+    /// webkit6-specific methods above. `connect_create`'s closure
+    /// signature and `WebView::builder().related_view(...)` are
+    /// carried over from the documented WebKitGTK C API
+    /// (webkit_web_view_new_with_related_view /
+    /// WebKitWebView::create) with reasonable confidence, but this
+    /// needs a real build to confirm.
+    pub fn setup_new_window_handler(&self) {
+        self.web_view.connect_create(move |web_view, _navigation_action| {
+            let related = WebView::builder()
+                .related_view(web_view)
+                .build();
+            Some(related)
+        });
+    }
 }
