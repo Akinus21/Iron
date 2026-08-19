@@ -65,48 +65,54 @@ impl DownloadManager {
             // whenever the async dialog actually resolves. The
             // download stays pending (not writing anywhere) until
             // set_destination() is called.
-            let dialog = gtk4::FileDialog::builder()
-                .title("Save File")
-                .initial_folder(&gio::File::for_path(&downloads))
-                .initial_name(&filename)
-                .build();
+            //
+            // Uses the classic gtk4::FileChooserDialog rather than
+            // the newer gtk4::FileDialog (GTK 4.10+) — the latter
+            // doesn't exist in this project's gtk4 crate version.
+            let dialog = gtk4::FileChooserDialog::new(
+                Some("Save File"),
+                Some(&parent_window),
+                gtk4::FileChooserAction::Save,
+                &[
+                    ("Cancel", gtk4::ResponseType::Cancel),
+                    ("Save", gtk4::ResponseType::Accept),
+                ],
+            );
+            dialog.set_current_name(&filename);
+            let _ = dialog.set_current_folder(Some(&gio::File::for_path(&downloads)));
 
             let mgr_save = mgr_decide.clone();
             let dl_save = dl.clone();
-            dialog.save(
-                Some(&parent_window),
-                gio::Cancellable::NONE,
-                move |result| {
-                    match result {
-                        Ok(file) => {
-                            if let Some(path) = file.path() {
-                                let dest_str = path.to_string_lossy().to_string();
-                                let final_filename = path
-                                    .file_name()
-                                    .map(|f| f.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| filename.clone());
-                                dl_save.set_destination(&dest_str);
-                                eprintln!("[Download] destination set to: {}", dest_str);
-                                let item = DownloadItem {
-                                    filename: final_filename,
-                                    path: dest_str,
-                                    done: false,
-                                    failed: false,
-                                    progress: 0.0,
-                                };
-                                mgr_save.borrow_mut().items.push(item);
-                            } else {
-                                eprintln!("[Download] picked file has no path — cancelling");
-                                dl_save.cancel();
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[Download] save dialog cancelled/failed: {}", e);
-                            dl_save.cancel();
-                        }
+            let filename_for_fallback = filename.clone();
+            dialog.connect_response(move |dialog, response| {
+                if response == gtk4::ResponseType::Accept {
+                    if let Some(path) = dialog.file().and_then(|f| f.path()) {
+                        let dest_str = path.to_string_lossy().to_string();
+                        let final_filename = path
+                            .file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_else(|| filename_for_fallback.clone());
+                        dl_save.set_destination(&dest_str);
+                        eprintln!("[Download] destination set to: {}", dest_str);
+                        let item = DownloadItem {
+                            filename: final_filename,
+                            path: dest_str,
+                            done: false,
+                            failed: false,
+                            progress: 0.0,
+                        };
+                        mgr_save.borrow_mut().items.push(item);
+                    } else {
+                        eprintln!("[Download] picked file has no path — cancelling");
+                        dl_save.cancel();
                     }
-                },
-            );
+                } else {
+                    eprintln!("[Download] save dialog cancelled");
+                    dl_save.cancel();
+                }
+                dialog.close();
+            });
+            dialog.show();
 
             true
         });

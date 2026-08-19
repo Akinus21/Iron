@@ -287,62 +287,88 @@ impl WebKitBrowserWrapper {
     /// WebKitGTK C API with reasonable confidence, but the exact
     /// method-name casing/signature in this specific webkit6-rs
     /// version needs a real build to confirm.
+    /// Handles WebKit's `run-file-chooser` signal, which fires when a
+    /// page's `<input type="file">` is activated. Shows GTK4's native
+    /// file picker (single- or multi-select, matching what the page
+    /// asked for) and reports the chosen path(s) back to WebKit, or
+    /// cancels the upload if the user closes the dialog without
+    /// picking anything.
+    ///
+    /// Uses the classic gtk4::FileChooserDialog rather than the newer
+    /// gtk4::FileDialog (GTK 4.10+) — the latter doesn't exist in
+    /// this project's gtk4 crate version.
+    ///
+    /// NOTE: could not compile-verify this against the real webkit6
+    /// crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
+    /// available to build against) — same limitation as
+    /// setup_input_mode_bridge above. The signal name
+    /// (run-file-chooser) and FileChooserRequest's method names
+    /// (select_multiple/select_files/cancel) are carried over from
+    /// the underlying WebKitGTK C API with reasonable confidence, but
+    /// exact casing/signature in this webkit6-rs version needs a
+    /// real build to confirm.
     pub fn setup_file_chooser(&self, parent_window: gtk4::Window) {
         use webkit6::prelude::WebViewExt;
         self.web_view.connect_run_file_chooser(move |_wv, request| {
-            let multiple = request.is_multiple();
+            let multiple = request.select_multiple();
             let request_owned = request.clone();
 
             if multiple {
-                let dialog = gtk4::FileDialog::builder()
-                    .title("Select Files")
-                    .build();
-                dialog.open_multiple(
+                let dialog = gtk4::FileChooserDialog::new(
+                    Some("Select Files"),
                     Some(&parent_window),
-                    gio::Cancellable::NONE,
-                    move |result| match result {
-                        Ok(files) => {
-                            let paths: Vec<String> = files
-                                .iter::<gio::File>()
-                                .filter_map(|f| f.ok())
-                                .filter_map(|f| f.path())
-                                .map(|p| p.to_string_lossy().to_string())
-                                .collect();
-                            if paths.is_empty() {
-                                request_owned.cancel();
-                            } else {
-                                let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
-                                request_owned.select_files(&refs);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[FileChooser] multi-select cancelled/failed: {}", e);
-                            request_owned.cancel();
-                        }
-                    },
+                    gtk4::FileChooserAction::Open,
+                    &[
+                        ("Cancel", gtk4::ResponseType::Cancel),
+                        ("Open", gtk4::ResponseType::Accept),
+                    ],
                 );
+                dialog.set_select_multiple(true);
+                dialog.connect_response(move |dialog, response| {
+                    if response == gtk4::ResponseType::Accept {
+                        let paths: Vec<String> = dialog
+                            .files()
+                            .iter::<gio::File>()
+                            .filter_map(|f| f.ok())
+                            .filter_map(|f| f.path())
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        if paths.is_empty() {
+                            request_owned.cancel();
+                        } else {
+                            let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+                            request_owned.select_files(&refs);
+                        }
+                    } else {
+                        request_owned.cancel();
+                    }
+                    dialog.close();
+                });
+                dialog.show();
             } else {
-                let dialog = gtk4::FileDialog::builder()
-                    .title("Select File")
-                    .build();
-                dialog.open(
+                let dialog = gtk4::FileChooserDialog::new(
+                    Some("Select File"),
                     Some(&parent_window),
-                    gio::Cancellable::NONE,
-                    move |result| match result {
-                        Ok(file) => {
-                            if let Some(path) = file.path() {
-                                let path_str = path.to_string_lossy().to_string();
-                                request_owned.select_files(&[path_str.as_str()]);
-                            } else {
-                                request_owned.cancel();
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("[FileChooser] select cancelled/failed: {}", e);
+                    gtk4::FileChooserAction::Open,
+                    &[
+                        ("Cancel", gtk4::ResponseType::Cancel),
+                        ("Open", gtk4::ResponseType::Accept),
+                    ],
+                );
+                dialog.connect_response(move |dialog, response| {
+                    if response == gtk4::ResponseType::Accept {
+                        if let Some(path) = dialog.file().and_then(|f| f.path()) {
+                            let path_str = path.to_string_lossy().to_string();
+                            request_owned.select_files(&[path_str.as_str()]);
+                        } else {
                             request_owned.cancel();
                         }
-                    },
-                );
+                    } else {
+                        request_owned.cancel();
+                    }
+                    dialog.close();
+                });
+                dialog.show();
             }
 
             true
