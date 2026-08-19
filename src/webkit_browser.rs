@@ -410,7 +410,7 @@ impl WebKitBrowserWrapper {
             let related = WebView::builder()
                 .related_view(web_view)
                 .build();
-            Some(related)
+            Some(related.into())
         });
     }
 }
