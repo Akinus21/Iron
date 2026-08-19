@@ -1073,7 +1073,7 @@ fn build_window(
     // gate above), an unfocused webview on launch would make ALL of
     // them silently do nothing until the user clicks into the page
     // first. Grab focus explicitly so keybindings work immediately.
-    browser.widget.grab_focus();
+    browser_watch.widget.grab_focus();
     ThemeManager::start_watch(tm_watch, &browser_watch, &noctalia_provider_watch, cfg_watch);
     window
 }
