@@ -31,7 +31,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, CssProvider, Entry, EventControllerKey, gdk, Label, ListBox,
-    ListBoxRow, Orientation, Overlay, ScrolledWindow, SelectionMode, STYLE_PROVIDER_PRIORITY_APPLICATION,
+    ListBoxRow, Orientation, Overlay, ProgressBar, ScrolledWindow, SelectionMode, STYLE_PROVIDER_PRIORITY_APPLICATION,
 };
 use gtk4::prelude::{WidgetExt, GtkWindowExt};
 
@@ -193,6 +193,34 @@ fn build_window(
 
     overlay.set_child(Some(&browser.widget));
 
+    // Thin top-of-page loading bar, in the theme's accent color.
+    // Non-intrusive by design: 2px tall, only visible while a page is
+    // actually loading, pinned to the very top edge.
+    let loading_bar = ProgressBar::new();
+    loading_bar.add_css_class("iron-loading-bar");
+    loading_bar.set_valign(Align::Start);
+    loading_bar.set_halign(Align::Fill);
+    loading_bar.set_visible(false);
+    overlay.add_overlay(&loading_bar);
+    {
+        let loading_bar = loading_bar.clone();
+        browser.connect_progress(move |progress, is_loading| {
+            loading_bar.set_visible(is_loading);
+            loading_bar.set_fraction(progress);
+        });
+    }
+
+    // Insert-mode indicator widget itself — wired up to input_mode's
+    // on_change callback further below, once input_mode exists.
+    let mode_indicator = Label::new(None);
+    mode_indicator.add_css_class("iron-mode-indicator");
+    mode_indicator.set_halign(Align::End);
+    mode_indicator.set_valign(Align::End);
+    mode_indicator.set_margin_end(10);
+    mode_indicator.set_margin_bottom(10);
+    mode_indicator.set_visible(false);
+    overlay.add_overlay(&mode_indicator);
+
     let compat_mgr: Rc<RefCell<compat::CompatList>> = Rc::new(RefCell::new(compat::CompatList::load()));
     window.set_content(Some(&overlay));
 
@@ -208,6 +236,20 @@ fn build_window(
         });
     }
 
+    // Insert-mode indicator: intentionally shows nothing at all in
+    // normal mode (the common case) and only appears as a small
+    // corner badge while insert mode is active, so it never competes
+    // for attention with the page itself.
+    {
+        let mode_indicator = mode_indicator.clone();
+        input_mode.on_change(move |active| {
+            mode_indicator.set_visible(active);
+            if active {
+                mode_indicator.set_text("-- INSERT --");
+            }
+        });
+    }
+
     let noctalia_provider = CssProvider::new();
     tm.borrow().apply_gtk_css(&noctalia_provider);
     gtk4::style_context_add_provider_for_display(
@@ -216,11 +258,34 @@ fn build_window(
         STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
+    // Separate static provider for Iron's own chrome (loading bar,
+    // mode indicator) — kept apart from noctalia_provider above since
+    // that one gets fully replaced wholesale on every "reload-theme"
+    // (ReloadTheme command), which would otherwise wipe these classes
+    // out until the next reload. References var(--accent-color) etc,
+    // which noctalia_provider defines — GTK4 custom properties from
+    // one provider are visible to selectors in another as long as
+    // both target the same widget tree, so this still tracks theme
+    // changes correctly despite being a separate, static provider.
+    let iron_chrome_provider = CssProvider::new();
+    iron_chrome_provider.load_from_data(
+        ".iron-loading-bar { min-height: 2px; background-color: transparent; }\n\
+         .iron-loading-bar > trough { min-height: 2px; background-color: transparent; border: none; }\n\
+         .iron-loading-bar > trough > progress { background-color: var(--accent-color, #3584e4); border-radius: 0; min-height: 2px; }\n\
+         .iron-mode-indicator { background-color: alpha(var(--accent-color, #3584e4), 0.85); color: var(--accent-fg-color, #ffffff); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }\n",
+    );
+    gtk4::style_context_add_provider_for_display(
+        &gtk4::prelude::RootExt::display(&window),
+        &iron_chrome_provider,
+        STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
     // All command overlay theming is now in Noctalia's ThemeManager CSS
     // to avoid provider-priority conflicts at STYLE_PROVIDER_PRIORITY_APPLICATION.
 
     let hints_clone = hints.clone();
     let cmd_overlay_clone = cmd_overlay.clone();
+    let window_clone = window.clone();
     let browser_ref = browser.clone();
     let cfg_clone = cfg.clone();
     let app_clone = app.clone();
@@ -249,6 +314,23 @@ fn build_window(
     // controller.
     key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     key_ctl.connect_key_pressed(move |_, keyval, _keycode, modifier| {
+        // Capture phase means this runs before ANY focused widget in
+        // the window sees the key — not just the webview, but also
+        // Iron's own GTK widgets (the `:command` palette entry,
+        // settings fields, history search box, etc). The interception
+        // above is only meant for the webview's focused DOM content;
+        // Iron's own text entries need completely normal key handling
+        // (typing, Tab-completion, their own Enter/activate signal).
+        // Gate on focus: if the webview itself doesn't currently hold
+        // focus, step out of the way immediately.
+        let focused_is_webview = window_clone
+            .focus_widget()
+            .map(|w| w == browser_ref.widget)
+            .unwrap_or(false);
+        if !focused_is_webview {
+            return glib::Propagation::Proceed;
+        }
+
         let hints_active = hints_clone.borrow().active;
         cfg_clone.borrow_mut().reload();
 
@@ -432,6 +514,36 @@ fn build_window(
                         key_lbl.add_css_class("command-row-small");
                         key_lbl.set_width_chars(8);
                         let act_lbl = Label::new(Some(&b.action));
+                        act_lbl.add_css_class("command-help");
+                        act_lbl.set_hexpand(true);
+                        act_lbl.set_halign(Align::Start);
+                        h.append(&mod_lbl);
+                        h.append(&key_lbl);
+                        h.append(&act_lbl);
+                        row.set_child(Some(&h));
+                        kb_list_widget.append(&row);
+                    }
+                    // Escape's insert-mode-exit behavior isn't a
+                    // configurable KeyBinding (same as its hint/find
+                    // dismiss behavior above) — add it manually so
+                    // this list is a complete picture, not just what
+                    // happens to be data-driven.
+                    {
+                        let row = ListBoxRow::new();
+                        let h = GtkBox::new(Orientation::Horizontal, 8);
+                        h.set_margin_top(3);
+                        h.set_margin_bottom(3);
+                        h.set_margin_start(8);
+                        h.set_margin_end(8);
+                        let mod_lbl = Label::new(Some("—"));
+                        mod_lbl.add_css_class("monospace");
+                        mod_lbl.add_css_class("command-row-small");
+                        mod_lbl.set_width_chars(10);
+                        let key_lbl = Label::new(Some("escape"));
+                        key_lbl.add_css_class("monospace");
+                        key_lbl.add_css_class("command-row-small");
+                        key_lbl.set_width_chars(8);
+                        let act_lbl = Label::new(Some("exit insert mode"));
                         act_lbl.add_css_class("command-help");
                         act_lbl.set_hexpand(true);
                         act_lbl.set_halign(Align::Start);

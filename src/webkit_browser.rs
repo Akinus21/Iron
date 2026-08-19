@@ -249,4 +249,25 @@ impl WebKitBrowserWrapper {
             }
         });
     }
+
+    /// Registers a callback fired with (estimated_progress 0.0-1.0,
+    /// is_loading) whenever either changes, for driving a top-of-page
+    /// loading bar. Uses WebKitWebView's standard GObject property
+    /// notify signals (estimated-load-progress / is-loading), which
+    /// is a well-established, consistently-generated binding pattern
+    /// across webkit6-rs — higher confidence than the custom
+    /// script-message-received signal used above.
+    pub fn connect_progress<F: Fn(f64, bool) + 'static>(&self, on_progress: F) {
+        use webkit6::prelude::WebViewExt;
+        let on_progress = Rc::new(on_progress);
+
+        let cb1 = on_progress.clone();
+        self.web_view.connect_estimated_load_progress_notify(move |wv| {
+            cb1(wv.estimated_load_progress(), wv.is_loading());
+        });
+
+        self.web_view.connect_is_loading_notify(move |wv| {
+            on_progress(wv.estimated_load_progress(), wv.is_loading());
+        });
+    }
 }

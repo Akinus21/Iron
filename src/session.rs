@@ -45,6 +45,34 @@ impl SessionManager {
         // (e.g. gnome-keyring). If unavailable, WebKit logs a harmless warning.
         // We leave it enabled so HTTP auth and form passwords are remembered.
 
+        // Explicitly configure persistent (SQLite-backed) cookie storage.
+        // NetworkSession::new() above already points the WebsiteDataManager
+        // at real on-disk directories, which covers most data types (local
+        // storage, IndexedDB, service workers, disk cache) — but cookies
+        // have historically been a separately-opt-in persistence knob in
+        // WebKitGTK (this was a hard requirement in the older WebKit2GTK
+        // 4.x WebContext/CookieManager API), and this is the single most
+        // likely reason "stay logged in" wasn't working: cookies from
+        // web apps were probably being kept in memory only and discarded
+        // on process exit, even though the on-disk data_dir was correctly
+        // configured for everything else.
+        //
+        // NOTE: could not compile-verify this against the real webkit6
+        // crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
+        // available to build against) — the CookieManager API shape is
+        // carried over from WebKit2GTK 4.x with high confidence, but
+        // verify this compiles against your actual webkit6 = "0.6"
+        // version before relying on it.
+        if let Some(cookie_manager) = network_session.cookie_manager() {
+            let cookie_db_path = data_dir.join("cookies.sqlite");
+            cookie_manager.set_persistent_storage(
+                cookie_db_path.to_str().unwrap_or("cookies.sqlite"),
+                webkit6::CookiePersistentStorage::Sqlite,
+            );
+        } else {
+            eprintln!("[session] No cookie manager available — cookies may not persist across restarts");
+        }
+
         SessionManager {
             data_dir,
             cache_dir,

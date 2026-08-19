@@ -14,19 +14,42 @@
 //! (`isTrusted`) click on an editable element — never by a page
 //! calling `.focus()` programmatically on its own.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use crate::webkit_browser::WebKitBrowserWrapper;
+
+type ChangeListener = Box<dyn Fn(bool)>;
 
 #[derive(Clone)]
 pub struct InputMode {
     active: Rc<Cell<bool>>,
+    // A single listener slot is enough here — only the mode-indicator
+    // UI in main.rs needs to observe this — so this stays simple
+    // rather than building out a general multi-listener registry.
+    listener: Rc<RefCell<Option<ChangeListener>>>,
 }
 
 impl InputMode {
     pub fn new() -> Self {
         InputMode {
             active: Rc::new(Cell::new(false)),
+            listener: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    /// Registers a callback fired with the new state whenever insert
+    /// mode is entered or exited (from any of activate() / deactivate()
+    /// / handle_bridge_message()).
+    pub fn on_change<F: Fn(bool) + 'static>(&self, f: F) {
+        *self.listener.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn set(&self, value: bool) {
+        if self.active.get() != value {
+            self.active.set(value);
+            if let Some(f) = self.listener.borrow().as_ref() {
+                f(value);
+            }
         }
     }
 
@@ -40,14 +63,14 @@ impl InputMode {
     /// into. Auto-entry from a real click is handled separately via
     /// `handle_bridge_message`.
     pub fn activate(&self) {
-        self.active.set(true);
+        self.set(true);
     }
 
     /// Exits insert mode and blurs whatever the page currently has
     /// focused, so a stray Tab/click-triggered focus doesn't
     /// re-capture keys immediately after Escape.
     pub fn deactivate(&self, browser: &WebKitBrowserWrapper) {
-        self.active.set(false);
+        self.set(false);
         browser.execute_js(
             "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
         );
@@ -101,8 +124,8 @@ impl InputMode {
     /// message body ("enter" / "exit").
     pub fn handle_bridge_message(&self, message: &str) {
         match message {
-            "enter" => self.active.set(true),
-            "exit" => self.active.set(false),
+            "enter" => self.set(true),
+            "exit" => self.set(false),
             _ => {}
         }
     }
