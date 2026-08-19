@@ -199,6 +199,36 @@ impl WebKitBrowserWrapper {
         self.execute_js("if(window.__iron_recolor_deactivate) window.__iron_recolor_deactivate();");
     }
 
+    /// Registers a callback fired each time navigation commits to a new
+    /// URI (WebKit's `load-changed` signal, `LoadEvent::Committed`).
+    /// Passes the committed URL and the page's title *at that moment*
+    /// (often empty/stale right after commit — `connect_title_changed`
+    /// below is the reliable source for title updates).
+    pub fn connect_navigation<F: Fn(String, Option<String>) + 'static>(&self, on_navigate: F) {
+        self.web_view.connect_load_changed(move |wv, load_event| {
+            if load_event == webkit6::LoadEvent::Committed {
+                use webkit6::prelude::WebViewExt;
+                let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+                let title = wv.title().map(|t| t.to_string());
+                on_navigate(url, title);
+            }
+        });
+    }
+
+    /// Registers a callback fired whenever the page title changes
+    /// (WebKit's `notify::title` signal on the WebView).
+    pub fn connect_title_changed<F: Fn(String, String) + 'static>(&self, on_title_changed: F) {
+        use webkit6::prelude::WebViewExt;
+        self.web_view.connect_title_notify(move |wv| {
+            let title = wv.title().map(|t| t.to_string()).unwrap_or_default();
+            if title.is_empty() {
+                return;
+            }
+            let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+            on_title_changed(url, title);
+        });
+    }
+
     /// Registers the JS→Rust bridge used by input_mode.rs to detect
     /// genuine (isTrusted) clicks into editable page elements, and
     /// re-injects the listener script after every navigation (it's
