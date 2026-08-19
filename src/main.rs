@@ -227,6 +227,7 @@ fn build_window(
     let hints: Rc<RefCell<HintManager>> = Rc::new(RefCell::new(HintManager::new()));
     let cmd_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let settings_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+    let history_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let find_overlay: Rc<RefCell<FindOverlay>> = Rc::new(RefCell::new(FindOverlay::new()));
     let input_mode = crate::input_mode::InputMode::new();
 
@@ -287,6 +288,7 @@ fn build_window(
     let hints_clone = hints.clone();
     let cmd_overlay_clone = cmd_overlay.clone();
     let settings_overlay_clone = settings_overlay.clone();
+    let history_overlay_clone = history_overlay.clone();
     let window_clone = window.clone();
     let browser_ref = browser.clone();
     let cfg_clone = cfg.clone();
@@ -327,6 +329,18 @@ fn build_window(
         if keyval == gdk::Key::Escape {
             if let Some(box_widget) = settings_overlay_clone.borrow_mut().take() {
                 box_widget.unparent();
+                // Matches the command palette's own Escape handler
+                // below — without this, focus is left dangling after
+                // close, and every subsequent keybinding (Ctrl+i,
+                // hint, find, etc) silently does nothing until the
+                // user manually clicks back into the page, since they
+                // all require the webview to hold focus.
+                browser_ref.widget.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            if let Some(box_widget) = history_overlay_clone.borrow_mut().take() {
+                box_widget.unparent();
+                browser_ref.widget.grab_focus();
                 return glib::Propagation::Stop;
             }
         }
@@ -602,6 +616,7 @@ fn build_window(
                     let find_overlay_cmd = find_overlay_clone.clone();
                     let overlay_cmd = overlay_clone.clone();
                     let settings_overlay_cmd = settings_overlay_clone.clone();
+                    let history_overlay_cmd = history_overlay_clone.clone();
                     let download_mgr_cmd = download_mgr_clone.clone();
                     let session_mgr_cmd = session_mgr_clone.clone();
                     let history_mgr_cmd = history_mgr_clone.clone();
@@ -771,16 +786,13 @@ fn build_window(
                                 }
                                 command::Command::History => {
                                     let hist_box = show_history_overlay(&overlay_cmd, history_mgr_cmd.clone());
-                                    let hist_key_ctl = EventControllerKey::new();
-                                    let hist_box_esc = hist_box.clone();
-                                    hist_key_ctl.connect_key_pressed(move |_, k, _, _| {
-                                        if k == gdk::Key::Escape {
-                                            hist_box_esc.unparent();
-                                            return glib::Propagation::Stop;
-                                        }
-                                        glib::Propagation::Proceed
-                                    });
-                                    hist_box.add_controller(hist_key_ctl);
+                                    // Escape-to-close handled centrally at the
+                                    // window level now (same pattern as
+                                    // Settings above), not via a widget-local
+                                    // controller — see the Escape check near
+                                    // the top of this key handler.
+                                    *history_overlay_cmd.borrow_mut() = Some(hist_box.clone());
+                                    hist_box.grab_focus();
                                 }
                                 command::Command::ClearHistory => {
                                     history_mgr_cmd.borrow_mut().clear();
@@ -835,7 +847,16 @@ fn build_window(
                         if let Some(bar) = cmd_overlay_c.borrow_mut().take() {
                             bar.unparent();
                         }
-                        wv_for_cmd.grab_focus();
+                        // Only reclaim focus for the webview if the
+                        // executed command didn't just open Settings
+                        // or History — those grab their own focus
+                        // immediately above, and this unconditional
+                        // call was overriding that grab right back to
+                        // the webview a moment later, breaking typing
+                        // in either overlay's fields.
+                        if settings_overlay_cmd.borrow().is_none() && history_overlay_cmd.borrow().is_none() {
+                            wv_for_cmd.grab_focus();
+                        }
                     });
 
                     let key_state = state.clone();
@@ -1044,6 +1065,15 @@ fn build_window(
     window.add_controller(key_ctl);
 
     window.present();
+    // Nothing else explicitly claims keyboard focus on a fresh
+    // window, so GTK's default initial-focus behavior applies —
+    // which isn't guaranteed to land on the webview. Since every one
+    // of Iron's keybindings (hint/find/command/insert/etc) now
+    // requires the webview to actually hold focus (the capture-phase
+    // gate above), an unfocused webview on launch would make ALL of
+    // them silently do nothing until the user clicks into the page
+    // first. Grab focus explicitly so keybindings work immediately.
+    browser.widget.grab_focus();
     ThemeManager::start_watch(tm_watch, &browser_watch, &noctalia_provider_watch, cfg_watch);
     window
 }
@@ -1165,6 +1195,7 @@ fn show_history_overlay(overlay: &Overlay, history_mgr: Rc<RefCell<HistoryManage
     full.add_css_class("command-overlay");
     full.set_halign(Align::Fill);
     full.set_valign(Align::Fill);
+    full.set_focusable(true);
 
     let title = Label::new(Some("History"));
     title.add_css_class("title-1");
