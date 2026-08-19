@@ -251,6 +251,44 @@ impl Default for Config {
                         modifier: vec!["ctrl".to_string()],
                         action: "insert".to_string(),
                     },
+                    // --- Page navigation / scrolling ---
+                    // Plain Home/End/PageUp/PageDown are the common
+                    // convention; Ctrl+Home/Ctrl+End are included as
+                    // aliases for the same top/bottom actions since
+                    // some users' muscle memory expects the Ctrl
+                    // variant (e.g. from editors/IDEs) even though a
+                    // browser has no "document start of a different
+                    // kind" for Ctrl to distinguish here.
+                    KeyBinding {
+                        key: "home".to_string(),
+                        modifier: vec![],
+                        action: "scroll-top".to_string(),
+                    },
+                    KeyBinding {
+                        key: "home".to_string(),
+                        modifier: vec!["ctrl".to_string()],
+                        action: "scroll-top".to_string(),
+                    },
+                    KeyBinding {
+                        key: "end".to_string(),
+                        modifier: vec![],
+                        action: "scroll-bottom".to_string(),
+                    },
+                    KeyBinding {
+                        key: "end".to_string(),
+                        modifier: vec!["ctrl".to_string()],
+                        action: "scroll-bottom".to_string(),
+                    },
+                    KeyBinding {
+                        key: "pageup".to_string(),
+                        modifier: vec![],
+                        action: "scroll-page-up".to_string(),
+                    },
+                    KeyBinding {
+                        key: "pagedown".to_string(),
+                        modifier: vec![],
+                        action: "scroll-page-down".to_string(),
+                    },
                 ],
             },
             search: crate::search::EngineRegistry::default(),

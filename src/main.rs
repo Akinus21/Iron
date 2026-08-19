@@ -486,6 +486,30 @@ fn build_window(
                     // keyboard control.
                     return glib::Propagation::Stop;
                 }
+                "scroll-top" => {
+                    browser_ref.execute_js(
+                        "window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });",
+                    );
+                    return glib::Propagation::Stop;
+                }
+                "scroll-bottom" => {
+                    browser_ref.execute_js(
+                        "window.scrollTo({ top: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), left: 0, behavior: 'smooth' });",
+                    );
+                    return glib::Propagation::Stop;
+                }
+                "scroll-page-up" => {
+                    browser_ref.execute_js(
+                        "window.scrollBy({ top: -window.innerHeight * 0.9, behavior: 'smooth' });",
+                    );
+                    return glib::Propagation::Stop;
+                }
+                "scroll-page-down" => {
+                    browser_ref.execute_js(
+                        "window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });",
+                    );
+                    return glib::Propagation::Stop;
+                }
                 "command" => {
                     if cmd_overlay_clone.borrow().is_some() {
                         return glib::Propagation::Proceed;
