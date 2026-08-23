@@ -1,6 +1,6 @@
 [package]
 name = "iron"
-version = "0.0.220"
+version = "0.0.219"
 edition = "2021"
 description = "A GTK4 keyboard-driven web browser for BlueAK"
 license = "MIT"
@@ -29,7 +29,7 @@ x11 = "2.21"
 # (e.g. "linux-x11") against the installed `cef` crate version's docs.rs
 # page; it's accurate as of the tauri-apps/cef-rs README at time of
 # writing but cef-rs's feature flags have moved before.
-cef = { version = "0.6", optional = true, features = ["linux-x11"] }
+cef = { version = "151", optional = true, features = ["linux-x11"] }
 gdk4-x11 = { version = "0.11", optional = true }
 
 [dev-dependencies]
