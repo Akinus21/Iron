@@ -24,9 +24,21 @@ once_cell = "1.19"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 x11 = "2.21"
+# CEF binding for the WebKit/CEF hybrid engine. Optional — only pulled in
+# and compiled with `--features cef`. Verify the feature name below
+# (e.g. "linux-x11") against the installed `cef` crate version's docs.rs
+# page; it's accurate as of the tauri-apps/cef-rs README at time of
+# writing but cef-rs's feature flags have moved before.
+cef = { version = "0.6", optional = true, features = ["linux-x11"] }
+gdk4-x11 = { version = "0.11", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
 default = []
+# Enables the CEF fallback engine (src/cef_browser.rs, src/engine.rs's
+# Browser::Cef variant). Requires CEF binaries on the build machine —
+# see docs/cef-engine.md for the export-cef-dir / CEF_PATH setup this
+# pulls in at build time via cef-dll-sys's build.rs.
+cef = ["dep:cef", "dep:gdk4-x11"]

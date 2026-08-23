@@ -1,9 +1,13 @@
 #![allow(dead_code, unused_imports)]
 pub mod cac;
+#[cfg(feature = "cef")]
+pub mod cef_browser;
 pub mod command;
 pub mod compat;
 pub mod config;
 pub mod download;
+pub mod engine;
+pub mod engine_domains;
 pub mod find;
 pub mod fuzzy;
 pub mod hints;
@@ -36,6 +40,17 @@ use gtk4::{
 use gtk4::prelude::{WidgetExt, GtkWindowExt};
 
 fn main() {
+    // MUST run before anything else touches argv, GTK, or WebKit. CEF
+    // re-execs this same binary as its renderer/GPU/zygote helper
+    // processes; when this invocation IS one of those, execute_process
+    // returns immediately and we must exit without building any GTK
+    // state at all — building an adw::Application in a CEF helper
+    // process is undefined territory, not just wasted work.
+    #[cfg(feature = "cef")]
+    if let Some(code) = cef_browser::cef_pre_gtk_init() {
+        std::process::exit(code);
+    }
+
     let app = adw::Application::new(
         Some("org.blueak.iron"),
         gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE,
@@ -89,6 +104,9 @@ fn main() {
     app.add_action(&open_folder_action);
 
     app.run();
+
+    #[cfg(feature = "cef")]
+    cef_browser::cef_shutdown();
 }
 
 const ALL_COMMANDS: [(&str, &str); 22] = [
