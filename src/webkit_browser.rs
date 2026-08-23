@@ -23,11 +23,31 @@ impl WebKitBrowserWrapper {
         network_session: Option<&NetworkSession>,
         color_scheme: Option<&str>,
     ) -> Result<Self, String> {
+        // WebKitGTK's default user-agent string is unusual enough that
+        // many sites' bot/browser-detection treats it as unrecognized and
+        // rejects the request outright — claude.ai returning a bare 403
+        // "Request not allowed" being the case that prompted this fix.
+        // Real Chrome/Firefox/Safari sail through the same detection
+        // fine; WebKitGTK's own default string is what trips it, not
+        // anything about the request itself. Presenting as a recent
+        // desktop Chrome build (Linux) is the standard fix for embedded
+        // WebKit views wanting full site compatibility — it's what
+        // Electron, most other WebKitGTK browsers, and WebKitGTK's own
+        // docs point to via set_user_agent_with_application_details, and
+        // it's what makes claude.ai (and, per the same root cause,
+        // figma.com/docs.google.com/etc.) load organically instead of
+        // needing the compat.rs external-browser fallback at all.
+        let settings = Settings::new();
+        settings.set_user_agent(Some(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        ));
+
         let web_view = match network_session {
             Some(ns) => WebView::builder()
                 .network_session(ns)
+                .settings(&settings)
                 .build(),
-            None => WebView::new(),
+            None => WebView::builder().settings(&settings).build(),
         };
 
         let url_str = url.to_string();
