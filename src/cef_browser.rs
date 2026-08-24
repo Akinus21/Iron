@@ -257,6 +257,7 @@ impl CefBrowserWrapper {
         // than guessing at search text to pass here.
         eprintln!("[CEF] Search next not yet wired — needs current query tracked in find.rs first");
     }
+}
 
 fn create_cef_browser_for_widget(widget: &DrawingArea, url: &str, slot: Rc<RefCell<Option<Browser>>>) {
     let Some(surface) = widget.native().and_then(|n| n.surface()) else {
