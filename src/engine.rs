@@ -17,6 +17,7 @@
 //! finished feature-matched second engine.
 
 use gtk4::Widget;
+use gtk4::prelude::WidgetExt;
 
 use crate::webkit_browser::WebKitBrowserWrapper;
 #[cfg(feature = "cef")]
