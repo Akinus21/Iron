@@ -180,21 +180,20 @@ fn build_window(
     
     // Create download_mgr BEFORE browser so we can attach it to the session.
     let download_mgr: Rc<RefCell<DownloadManager>> = Rc::new(RefCell::new(DownloadManager::new()));
-    
-    let browser = webkit_browser::WebKitBrowserWrapper::new(
-        None,
+
+    let cef_domains = crate::engine_domains::CefDomainList::load();
+    let browser = crate::engine::Browser::open(
         &url,
-        true,
         Some(&network_session),
         Some(&effective_scheme),
+        &cef_domains,
     ).unwrap_or_else(|e| {
-        eprintln!("Failed to create WebKit browser: {}", e);
-        webkit_browser::WebKitBrowserWrapper::new(
-            None,
+        eprintln!("Failed to create browser (engine={}): {}", if cef_domains.matches(&url) { "cef" } else { "webkit" }, e);
+        crate::engine::Browser::open(
             "about:blank",
-            false,
             Some(&network_session),
             Some(&effective_scheme),
+            &crate::engine_domains::CefDomainList::default_empty(),
         ).expect("Fallback browser creation failed")
     });
     
@@ -205,11 +204,15 @@ fn build_window(
         eprintln!("[Download] WebView has no network session, falling back to session_mgr");
         session_mgr.borrow().network_session_clone()
     });
-    DownloadManager::attach(&wv_network_session, download_mgr.clone(), &browser, &window);
+    if let Some(webkit_ref) = browser.as_webkit() {
+        DownloadManager::attach(&wv_network_session, download_mgr.clone(), webkit_ref, &window);
+    } else {
+        eprintln!("[Download] CEF-backed tab — download manager not yet wired for this engine");
+    }
 
     history_mgr.borrow_mut().add(&url, Some("Loading..."));
 
-    overlay.set_child(Some(&browser.widget));
+    overlay.set_child(Some(browser.widget()));
 
     // Thin top-of-page loading bar, in the theme's accent color.
     // Non-intrusive by design: 2px tall, only visible while a page is
@@ -371,12 +374,12 @@ fn build_window(
                 // hint, find, etc) silently does nothing until the
                 // user manually clicks back into the page, since they
                 // all require the webview to hold focus.
-                browser_ref.widget.grab_focus();
+                browser_ref.widget().grab_focus();
                 return glib::Propagation::Stop;
             }
             if let Some(box_widget) = history_overlay_clone.borrow_mut().take() {
                 box_widget.unparent();
-                browser_ref.widget.grab_focus();
+                browser_ref.widget().grab_focus();
                 return glib::Propagation::Stop;
             }
         }
@@ -391,7 +394,7 @@ fn build_window(
         // Gate on focus: if the webview itself doesn't currently hold
         // focus, step out of the way immediately.
         let focused_is_webview = gtk4::prelude::RootExt::focus(&window_clone)
-            .map(|w| w == browser_ref.widget)
+            .map(|w| w == *browser_ref.widget())
             .unwrap_or(false);
         if !focused_is_webview {
             return glib::Propagation::Proceed;
@@ -1198,7 +1201,7 @@ fn build_window(
     // gate above), an unfocused webview on launch would make ALL of
     // them silently do nothing until the user clicks into the page
     // first. Grab focus explicitly so keybindings work immediately.
-    browser_watch.widget.grab_focus();
+    browser_watch.widget().grab_focus();
     ThemeManager::start_watch(tm_watch, &browser_watch, &noctalia_provider_watch, cfg_watch);
     window
 }

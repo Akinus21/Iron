@@ -153,4 +153,75 @@ impl Browser {
             Browser::Cef(_) => None,
         }
     }
+
+    // --- Methods below only have a real implementation on WebKit today.
+    // A Cef-backed tab silently no-ops them (documented per-method) so
+    // main.rs's call sites don't need to branch on engine type. This is
+    // a real functionality gap, not an oversight: hooking these up on
+    // the CEF side is exactly the next slice of work once basic CEF
+    // navigation is confirmed working, not before.
+
+    pub fn network_session(&self) -> Option<webkit6::NetworkSession> {
+        match self {
+            Browser::WebKit(w) => w.network_session(),
+            // No CEF equivalent wired yet — DownloadManager::attach will
+            // fall back to session_mgr's session for a Cef tab, meaning
+            // downloads started from a CEF-rendered page won't be
+            // captured by Iron's download manager until this is wired.
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => None,
+        }
+    }
+
+    pub fn connect_progress<F: Fn(f64, bool) + 'static>(&self, on_progress: F) {
+        match self {
+            Browser::WebKit(w) => w.connect_progress(on_progress),
+            // No progress signal from CEF yet — the loading bar simply
+            // never appears for a CEF tab. TODO: CEF's LoadHandler
+            // (OnLoadingProgressChange isn't in upstream CEF; approximate
+            // via OnLoadStart/OnLoadEnd on the ImplClient's LoadHandler).
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn connect_navigation<F: Fn(String, Option<String>) + 'static>(&self, on_navigate: F) {
+        match self {
+            Browser::WebKit(w) => w.connect_navigation(on_navigate),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn connect_title_changed<F: Fn(String, String) + 'static>(&self, on_title_changed: F) {
+        match self {
+            Browser::WebKit(w) => w.connect_title_changed(on_title_changed),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn setup_file_chooser(&self, parent_window: gtk4::Window) {
+        match self {
+            Browser::WebKit(w) => w.setup_file_chooser(parent_window),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn setup_input_mode_bridge<F: Fn(&str) + 'static>(&self, on_message: F) {
+        match self {
+            Browser::WebKit(w) => w.setup_input_mode_bridge(on_message),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn setup_new_window_handler(&self) {
+        match self {
+            Browser::WebKit(w) => w.setup_new_window_handler(),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
 }

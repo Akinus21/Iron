@@ -82,6 +82,13 @@ impl CefDomainList {
         &self.domains
     }
 
+    /// An empty list that never matches anything — used for the
+    /// about:blank fallback path so a failed engine creation never
+    /// recurses into trying the same (possibly broken) engine again.
+    pub fn default_empty() -> Self {
+        Self { domains: Vec::new() }
+    }
+
     /// True if `url`'s host matches an entry in the list (substring
     /// match on host, same rule compat.rs uses) — meaning this page
     /// should be opened with CEF rather than WebKit.
