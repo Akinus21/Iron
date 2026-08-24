@@ -1,6 +1,6 @@
 [package]
 name = "iron"
-version = "0.0.224"
+version = "0.0.219"
 edition = "2021"
 description = "A GTK4 keyboard-driven web browser for BlueAK"
 license = "MIT"
@@ -39,6 +39,12 @@ tempfile = "3"
 default = []
 # Enables the CEF fallback engine (src/cef_browser.rs, src/engine.rs's
 # Browser::Cef variant). Requires CEF binaries on the build machine —
-# see docs/cef-engine.md for the export-cef-dir / CEF_PATH setup this
-# pulls in at build time via cef-dll-sys's build.rs.
+# cef-dll-sys's build.rs downloads them automatically into OUT_DIR if
+# CEF_PATH isn't set (see docs/cef-engine.md).
 cef = ["dep:cef", "dep:gdk4-x11"]
+# Alias so `bundle-cef-app`'s own internal build step (it always runs
+# `cargo build -F linux-x11 --bin <name>`, hardcoded in its Linux
+# packaging logic — not something this crate's Cargo.toml controls)
+# activates our real `cef` feature. Without this, invoking
+# `bundle-cef-app` standalone silently builds a WebKit-only binary.
+linux-x11 = ["cef"]
