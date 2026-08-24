@@ -238,4 +238,28 @@ impl Browser {
     pub fn grab_focus(&self) {
         self.widget().grab_focus();
     }
+
+    pub fn find(&self, text: &str, forward: bool, case_sensitive: bool) {
+        match self {
+            Browser::WebKit(w) => w.find(text, forward, case_sensitive),
+            #[cfg(feature = "cef")]
+            Browser::Cef(c) => c.find(text, forward, case_sensitive),
+        }
+    }
+
+    pub fn stop_finding(&self) {
+        match self {
+            Browser::WebKit(w) => w.stop_finding(),
+            #[cfg(feature = "cef")]
+            Browser::Cef(c) => c.stop_finding(),
+        }
+    }
+
+    pub fn search_next(&self) {
+        match self {
+            Browser::WebKit(w) => w.search_next(),
+            #[cfg(feature = "cef")]
+            Browser::Cef(c) => c.search_next(),
+        }
+    }
 }

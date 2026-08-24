@@ -20,7 +20,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use crate::webkit_browser::WebKitBrowserWrapper;
+use crate::engine::Browser;
 
 type ChangeListener = Box<dyn Fn(bool)>;
 
@@ -65,7 +65,7 @@ impl InputMode {
     /// on the page, so Ctrl+i alone is enough to start typing — no
     /// Tab-hunting for the right field, and no dependency on the
     /// click-detection bridge ever having fired.
-    pub fn activate_and_focus_first(&self, browser: &WebKitBrowserWrapper) {
+    pub fn activate_and_focus_first(&self, browser: &Browser) {
         self.set(true);
         browser.execute_js(Self::FOCUS_FIRST_INPUT_SCRIPT);
     }
@@ -80,7 +80,7 @@ impl InputMode {
     /// Exits insert mode and blurs whatever the page currently has
     /// focused, so a stray Tab/click-triggered focus doesn't
     /// re-capture keys immediately after Escape.
-    pub fn deactivate(&self, browser: &WebKitBrowserWrapper) {
+    pub fn deactivate(&self, browser: &Browser) {
         self.set(false);
         browser.execute_js(
             "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
@@ -95,7 +95,7 @@ impl InputMode {
     /// bound to Tab, since Tab must still behave like a normal
     /// browser Tab (visiting links/buttons too) whenever the page,
     /// not Iron, is driving focus.
-    pub fn focus_next(&self, browser: &WebKitBrowserWrapper) {
+    pub fn focus_next(&self, browser: &Browser) {
         browser.execute_js(Self::FOCUS_NEXT_INPUT_SCRIPT);
     }
 

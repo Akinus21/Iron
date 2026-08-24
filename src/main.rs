@@ -404,42 +404,35 @@ fn build_window(
         cfg_clone.borrow_mut().reload();
 
         if hints_active {
-            // Hints are WebKit-only for now (DOM inspection via JS
-            // injection) — a CEF tab has no hints support yet, so just
-            // let the key fall through instead of doing nothing silently
-            // inside a match arm that can't run.
-            let Some(browser_wk) = browser.as_webkit() else {
-                return glib::Propagation::Proceed;
-            };
             match keyval {
                 gdk::Key::Escape => {
-                    hints_clone.borrow_mut().deactivate(browser_wk);
+                    hints_clone.borrow_mut().deactivate(&browser);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::BackSpace => {
-                    hints_clone.borrow_mut().handle_backspace(browser_wk);
+                    hints_clone.borrow_mut().handle_backspace(&browser);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
-                    hints_clone.borrow_mut().commit(browser_wk);
+                    hints_clone.borrow_mut().commit(&browser);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Down => {
-                    hints_clone.borrow_mut().select_next(browser_wk);
+                    hints_clone.borrow_mut().select_next(&browser);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Up => {
-                    hints_clone.borrow_mut().select_prev(browser_wk);
+                    hints_clone.borrow_mut().select_prev(&browser);
                     return glib::Propagation::Stop;
                 }
                 _ if keyval.to_unicode().is_some_and(|c| c.is_ascii_graphic()) => {
                     if let Some(c) = keyval.to_unicode() {
-                        hints_clone.borrow_mut().handle_key(c, browser_wk);
+                        hints_clone.borrow_mut().handle_key(c, &browser);
                     }
                     return glib::Propagation::Stop;
                 }
                 _ => {
-                    hints_clone.borrow_mut().deactivate(browser_wk);
+                    hints_clone.borrow_mut().deactivate(&browser);
                     return glib::Propagation::Stop;
                 }
             }
@@ -477,12 +470,9 @@ fn build_window(
         // vim convention that insert mode "owns" the keyboard until
         // you explicitly leave it.
         if input_mode_clone.is_active() {
-            let Some(browser_ref_wk) = browser_ref.as_webkit() else {
-                return glib::Propagation::Proceed;
-            };
             match keyval {
                 gdk::Key::Escape => {
-                    input_mode_clone.deactivate(browser_ref_wk);
+                    input_mode_clone.deactivate(&browser_ref);
                     return glib::Propagation::Stop;
                 }
                 _ => {
@@ -495,7 +485,7 @@ fn build_window(
                     // that keystroke.
                     if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
                         if binding.action == "insert" {
-                            input_mode_clone.focus_next(browser_ref_wk);
+                            input_mode_clone.focus_next(&browser_ref);
                             return glib::Propagation::Stop;
                         }
                     }
@@ -507,15 +497,11 @@ fn build_window(
         if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
             match binding.action.as_str() {
                 "hint" => {
-                    if let Some(browser_wk) = browser.as_webkit() {
-                        hints_clone.borrow_mut().activate(browser_wk);
-                    }
+                    hints_clone.borrow_mut().activate(&browser);
                     return glib::Propagation::Stop;
                 }
                 "insert" => {
-                    if let Some(browser_ref_wk) = browser_ref.as_webkit() {
-                        input_mode_clone.activate_and_focus_first(browser_ref_wk);
-                    }
+                    input_mode_clone.activate_and_focus_first(&browser_ref);
                     // Consume the Ctrl+i keypress itself — the page
                     // shouldn't see it once we're about to hand it
                     // keyboard control.
@@ -900,15 +886,11 @@ fn build_window(
                                     }
                                 }
                                 command::Command::Find(query) => {
-                                    if let Some(wv_for_cmd_wk) = wv_for_cmd.as_webkit() {
-                                        find_overlay_cmd.borrow_mut().activate(&overlay_cmd, wv_for_cmd_wk);
-                                        if let Some(ent) = &find_overlay_cmd.borrow().entry {
-                                            ent.set_text(&query);
-                                            ent.set_position(-1);
-                                            ent.grab_focus();
-                                        }
-                                    } else {
-                                        eprintln!("Find not available for CEF-backed tabs yet");
+                                    find_overlay_cmd.borrow_mut().activate(&overlay_cmd, &wv_for_cmd);
+                                    if let Some(ent) = &find_overlay_cmd.borrow().entry {
+                                        ent.set_text(&query);
+                                        ent.set_position(-1);
+                                        ent.grab_focus();
                                     }
                                 }
                                 command::Command::Downloads => {
@@ -1185,11 +1167,7 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 "find" => {
-                    if let Some(browser_ref_wk) = browser_ref.as_webkit() {
-                        find_overlay_clone.borrow_mut().activate(&overlay_clone, browser_ref_wk);
-                    } else {
-                        eprintln!("Find not available for CEF-backed tabs yet");
-                    }
+                    find_overlay_clone.borrow_mut().activate(&overlay_clone, &browser_ref);
                     return glib::Propagation::Stop;
                 }
                 "reload" => {

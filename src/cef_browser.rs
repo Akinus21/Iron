@@ -223,7 +223,40 @@ impl CefBrowserWrapper {
             }
         }
     }
-}
+
+    // CEF's find is a native host API — `Find(search_text, forward,
+    // match_case, find_next)` on the browser host. This is closer to a
+    // real implementation than WebKit's current stub (see
+    // webkit_browser.rs's `find`/`stop_finding` — still unimplemented
+    // there), but signatures are kept matching so `Browser::find` can
+    // delegate uniformly. `find_next` is inferred here as "this isn't
+    // the first call for the current search text" — plumbing that
+    // properly through from find.rs (which currently doesn't track it)
+    // is a follow-up.
+    pub fn find(&self, text: &str, forward: bool, case_sensitive: bool) {
+        if let Some(browser) = self.browser.borrow().as_ref() {
+            if let Some(host) = browser.host() {
+                host.find(Some(&text.into()), forward as i32, case_sensitive as i32, 0);
+            }
+        }
+    }
+
+    pub fn stop_finding(&self) {
+        if let Some(browser) = self.browser.borrow().as_ref() {
+            if let Some(host) = browser.host() {
+                host.stop_finding(1);
+            }
+        }
+    }
+
+    pub fn search_next(&self) {
+        // No current-search-text tracking yet on either engine's side —
+        // find.rs itself doesn't retain the active query outside its
+        // own entry widget. Real "next match" needs that plumbed
+        // through first; leaving as a stub like WebKit's for now rather
+        // than guessing at search text to pass here.
+        eprintln!("[CEF] Search next not yet wired — needs current query tracked in find.rs first");
+    }
 
 fn create_cef_browser_for_widget(widget: &DrawingArea, url: &str, slot: Rc<RefCell<Option<Browser>>>) {
     let Some(surface) = widget.native().and_then(|n| n.surface()) else {
