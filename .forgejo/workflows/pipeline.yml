@@ -57,12 +57,12 @@ jobs:
       - name: Build
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo build --release 2>&1 | tee /tmp/build.log
+          cargo build --release --features cef 2>&1 | tee /tmp/build.log
 
       - name: Test
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo test --release 2>&1 | tee /tmp/test.log
+          cargo test --release --features cef 2>&1 | tee /tmp/test.log
 
   orchestrate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -142,12 +142,12 @@ jobs:
       - name: Build
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo build --release 2>&1 | tee /tmp/build.log
+          cargo build --release --features cef 2>&1 | tee /tmp/build.log
 
       - name: Test
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo test --release 2>&1 | tee /tmp/test.log
+          cargo test --release --features cef 2>&1 | tee /tmp/test.log
 
       # No runtime smoke test here: Iron is a GTK/libadwaita GUI app
       # with no --version or headless CLI mode (see src/main.rs — it
