@@ -28,8 +28,9 @@ use std::rc::Rc;
 use cef::rc::{Rc as CefRc, RcImpl};
 use cef::{
     args::Args, browser_host_create_browser, sys, App, Browser, BrowserSettings, BrowserView,
-    Client, ImplApp, ImplBrowser, ImplBrowserHost, ImplBrowserView, LogSeverity, MainArgs,
-    RenderHandler, Settings, WindowInfo, WrapApp, WrapClient,
+    Client, ImplApp, ImplBrowser, ImplBrowserHost, ImplBrowserView, ImplClient, ImplFrame,
+    ImplLifeSpanHandler, LifeSpanHandler, LogSeverity, MainArgs, RenderHandler, Settings,
+    WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
 };
 
 thread_local! {
@@ -53,8 +54,7 @@ thread_local! {
 /// pinned in Cargo.toml before relying on this — cef-rs's high-level
 /// API has shifted across versions.
 pub fn cef_pre_gtk_init() -> Option<i32> {
-    let args = Args::new(std::env::args());
-    let cmd_line = args.as_cmd_line_ptr();
+    let args = Args::new();
 
     let app = SimpleApp::new();
 
@@ -74,7 +74,7 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     // instead of requiring us to pump `do_message_loop_work()` inside
     // GTK's main loop every tick.
     settings.multi_threaded_message_loop = 1;
-    settings.log_severity = LogSeverity::Warning;
+    settings.log_severity = LogSeverity::WARNING;
 
     cef::initialize(
         Some(args.as_main_args()),
@@ -84,7 +84,6 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     );
 
     CEF_INITIALIZED.with(|c| *c.borrow_mut() = true);
-    let _ = cmd_line;
     None
 }
 
@@ -97,21 +96,137 @@ pub fn cef_shutdown() {
 }
 
 // --- Minimal App/Client, no browser-process handler customization yet ---
-// TODO: add methods inside these `impl App {}` / `impl Client {}` blocks
-// (e.g. get_browser_process_handler, get_life_span_handler) once we
-// need scheme registration, command-line tweaks, or lifecycle hooks —
-// the wrap_app!/wrap_client! macros below generate the whole struct
-// (including the required cef_object refcounting field, Clone, and
-// the ImplApp/ImplClient impls) from whatever's declared here; you
-// don't define the struct yourself.
-cef::wrap_app! {
-    pub struct SimpleApp;
-    impl App {}
+// TODO: add real trait methods (get_browser_process_handler, life-span
+// hooks, etc.) once needed. wrap_app!/wrap_client! aren't
+// #[macro_export]-ed by this cef-rs version (confirmed by reading the
+// crate's own bindings source — calling them as `cef::wrap_app!` is a
+// dead end regardless of syntax), so this is that macro's expansion
+// written out by hand: the boilerplate every ImplApp/ImplClient
+// implementor needs (the cef_object refcount pointer, Clone, Rc,
+// WrapApp/WrapClient). See cef-151's src/bindings/*.rs, macro_rules
+// wrap_app / wrap_client, for the pattern this mirrors.
+pub struct SimpleApp {
+    cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_app_t, Self>,
+}
+impl SimpleApp {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new() -> App {
+        App::new(Self { cef_object: std::ptr::null_mut() })
+    }
+}
+impl WrapApp for SimpleApp {
+    fn wrap_rc(&mut self, cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_app_t, Self>) {
+        self.cef_object = cef_object;
+    }
+}
+impl Clone for SimpleApp {
+    fn clone(&self) -> Self {
+        unsafe {
+            let rc_impl = &mut *self.cef_object;
+            rc_impl.interface.add_ref();
+        }
+        Self { cef_object: self.cef_object }
+    }
+}
+impl CefRc for SimpleApp {
+    fn as_base(&self) -> &cef::sys::cef_base_ref_counted_t {
+        unsafe {
+            let base = &*self.cef_object;
+            std::mem::transmute(&base.cef_object)
+        }
+    }
+}
+impl ImplApp for SimpleApp {
+    fn get_raw(&self) -> *mut cef::sys::_cef_app_t {
+        self.cef_object.cast()
+    }
 }
 
-cef::wrap_client! {
-    pub struct SimpleClient;
-    impl Client {}
+pub struct SimpleClient {
+    cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_client_t, Self>,
+    // Shared with the life-span handler below: CEF hands us the actual
+    // `Browser` asynchronously via `on_after_created`, not as
+    // `browser_host_create_browser`'s return value (that's just a
+    // c_int indicating the *request* was accepted) — this is the slot
+    // that call gets stored into once CEF actually creates it.
+    slot: Rc<RefCell<Option<Browser>>>,
+}
+impl SimpleClient {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(slot: Rc<RefCell<Option<Browser>>>) -> Client {
+        Client::new(Self { cef_object: std::ptr::null_mut(), slot })
+    }
+}
+impl WrapClient for SimpleClient {
+    fn wrap_rc(&mut self, cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_client_t, Self>) {
+        self.cef_object = cef_object;
+    }
+}
+impl Clone for SimpleClient {
+    fn clone(&self) -> Self {
+        unsafe {
+            let rc_impl = &mut *self.cef_object;
+            rc_impl.interface.add_ref();
+        }
+        Self { cef_object: self.cef_object, slot: self.slot.clone() }
+    }
+}
+impl CefRc for SimpleClient {
+    fn as_base(&self) -> &cef::sys::cef_base_ref_counted_t {
+        unsafe {
+            let base = &*self.cef_object;
+            std::mem::transmute(&base.cef_object)
+        }
+    }
+}
+impl ImplClient for SimpleClient {
+    fn get_raw(&self) -> *mut cef::sys::_cef_client_t {
+        self.cef_object.cast()
+    }
+    fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+        Some(SimpleLifeSpanHandler::new(self.slot.clone()))
+    }
+}
+
+pub struct SimpleLifeSpanHandler {
+    cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_life_span_handler_t, Self>,
+    slot: Rc<RefCell<Option<Browser>>>,
+}
+impl SimpleLifeSpanHandler {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(slot: Rc<RefCell<Option<Browser>>>) -> LifeSpanHandler {
+        LifeSpanHandler::new(Self { cef_object: std::ptr::null_mut(), slot })
+    }
+}
+impl WrapLifeSpanHandler for SimpleLifeSpanHandler {
+    fn wrap_rc(&mut self, cef_object: *mut cef::rc::RcImpl<cef::sys::_cef_life_span_handler_t, Self>) {
+        self.cef_object = cef_object;
+    }
+}
+impl Clone for SimpleLifeSpanHandler {
+    fn clone(&self) -> Self {
+        unsafe {
+            let rc_impl = &mut *self.cef_object;
+            rc_impl.interface.add_ref();
+        }
+        Self { cef_object: self.cef_object, slot: self.slot.clone() }
+    }
+}
+impl CefRc for SimpleLifeSpanHandler {
+    fn as_base(&self) -> &cef::sys::cef_base_ref_counted_t {
+        unsafe {
+            let base = &*self.cef_object;
+            std::mem::transmute(&base.cef_object)
+        }
+    }
+}
+impl ImplLifeSpanHandler for SimpleLifeSpanHandler {
+    fn get_raw(&self) -> *mut cef::sys::_cef_life_span_handler_t {
+        self.cef_object.cast()
+    }
+    fn on_after_created(&self, browser: Option<&mut Browser>) {
+        *self.slot.borrow_mut() = browser.map(|b| b.clone());
+    }
 }
 
 #[derive(Clone)]
@@ -292,24 +407,28 @@ fn create_cef_browser_for_widget(widget: &DrawingArea, url: &str, slot: Rc<RefCe
         y: 0,
         width: alloc_w,
         height: alloc_h,
-    };
+    }
+    .into();
 
-    let client = SimpleClient::new();
+    let mut client = SimpleClient::new(slot);
     let browser_settings = BrowserSettings::default();
 
-    let browser = browser_host_create_browser(
+    // Fire-and-forget: this only requests browser creation. CEF
+    // delivers the actual `Browser` asynchronously via
+    // `SimpleLifeSpanHandler::on_after_created` above, which is why
+    // `slot` was handed to the client rather than being filled in
+    // here directly.
+    let ok = browser_host_create_browser(
         Some(&window_info),
-        Some(client),
+        Some(&mut client),
         Some(&url.into()),
         Some(&browser_settings),
         Option::<&mut cef::DictionaryValue>::None,
         Option::<&mut cef::RequestContext>::None,
     );
 
-    if let Some(browser) = browser {
-        *slot.borrow_mut() = Some(browser);
-    } else {
-        eprintln!("[cef] browser_host_create_browser returned None — check CEF_PATH / LD_LIBRARY_PATH and that this binary was launched via the CEF-execute-process gate in main()");
+    if ok == 0 {
+        eprintln!("[cef] browser_host_create_browser failed synchronously (returned 0) — check CEF_PATH / LD_LIBRARY_PATH and that this binary was launched via the CEF-execute-process gate in main()");
     }
 }
 
