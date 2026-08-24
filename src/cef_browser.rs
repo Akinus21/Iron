@@ -56,11 +56,11 @@ thread_local! {
 pub fn cef_pre_gtk_init() -> Option<i32> {
     let args = Args::new();
 
-    let app = SimpleApp::new();
+    let mut app = SimpleApp::new();
 
     let ret = cef::execute_process(
         Some(args.as_main_args()),
-        Some(app.clone()),
+        Some(&mut app.clone()),
         std::ptr::null_mut(),
     );
     if ret >= 0 {
@@ -79,7 +79,7 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     cef::initialize(
         Some(args.as_main_args()),
         Some(&settings),
-        Some(app),
+        Some(&mut app),
         std::ptr::null_mut(),
     );
 
@@ -283,7 +283,7 @@ impl CefBrowserWrapper {
     pub fn load_uri(&self, url: &str) {
         *self.url.borrow_mut() = url.to_string();
         if let Some(browser) = self.browser.borrow().as_ref() {
-            if let Some(mut frame) = browser.main_frame() {
+            if let Some(frame) = browser.main_frame() {
                 frame.load_url(Some(&url.into()));
             }
         }
@@ -338,7 +338,7 @@ impl CefBrowserWrapper {
 
     pub fn execute_js(&self, script: &str) {
         if let Some(browser) = self.browser.borrow().as_ref() {
-            if let Some(mut frame) = browser.main_frame() {
+            if let Some(frame) = browser.main_frame() {
                 frame.execute_java_script(Some(&script.into()), None, 0);
             }
         }
