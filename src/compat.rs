@@ -14,8 +14,10 @@ struct CompatToml {
 impl Default for CompatList {
     fn default() -> Self {
         Self {
+            // claude.ai moved to engine_domains::CefDomainList — it now
+            // renders in-process via the CEF fallback engine instead of
+            // being punted out to an external browser via xdg-open.
             domains: vec![
-                "claude.ai".to_string(),
                 "figma.com".to_string(),
                 "docs.google.com".to_string(),
                 "sheets.google.com".to_string(),

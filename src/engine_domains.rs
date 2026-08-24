@@ -24,10 +24,13 @@ struct CefDomainToml {
 
 impl Default for CefDomainList {
     fn default() -> Self {
-        // Empty by default: WebKit handles everything until the user
-        // (or a future auto-detect-on-render-failure heuristic) adds
-        // a domain that needs CEF.
-        Self { domains: Vec::new() }
+        Self {
+            // claude.ai: the original motivating case for this whole
+            // hybrid engine — moved here from compat.rs's external-open
+            // list so it renders in Iron itself via CEF instead of
+            // shelling out to xdg-open.
+            domains: vec!["claude.ai".to_string()],
+        }
     }
 }
 
@@ -97,8 +100,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_by_default() {
-        assert!(CefDomainList::default().domains.is_empty());
+    fn defaults_to_claude_ai_only() {
+        assert_eq!(CefDomainList::default().domains, vec!["claude.ai".to_string()]);
     }
 
     #[test]
