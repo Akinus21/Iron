@@ -224,4 +224,18 @@ impl Browser {
             Browser::Cef(_) => {}
         }
     }
+
+    pub fn apply_recolor(&self, script: &str) {
+        match self {
+            Browser::WebKit(w) => w.apply_recolor(script),
+            // Recolor injects a WebKit-specific stylesheet script; no
+            // CEF equivalent wired yet.
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    pub fn grab_focus(&self) {
+        self.widget().grab_focus();
+    }
 }

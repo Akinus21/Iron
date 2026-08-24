@@ -404,35 +404,42 @@ fn build_window(
         cfg_clone.borrow_mut().reload();
 
         if hints_active {
+            // Hints are WebKit-only for now (DOM inspection via JS
+            // injection) — a CEF tab has no hints support yet, so just
+            // let the key fall through instead of doing nothing silently
+            // inside a match arm that can't run.
+            let Some(browser_wk) = browser.as_webkit() else {
+                return glib::Propagation::Proceed;
+            };
             match keyval {
                 gdk::Key::Escape => {
-                    hints_clone.borrow_mut().deactivate(&browser);
+                    hints_clone.borrow_mut().deactivate(browser_wk);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::BackSpace => {
-                    hints_clone.borrow_mut().handle_backspace(&browser);
+                    hints_clone.borrow_mut().handle_backspace(browser_wk);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
-                    hints_clone.borrow_mut().commit(&browser);
+                    hints_clone.borrow_mut().commit(browser_wk);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Down => {
-                    hints_clone.borrow_mut().select_next(&browser);
+                    hints_clone.borrow_mut().select_next(browser_wk);
                     return glib::Propagation::Stop;
                 }
                 gdk::Key::Up => {
-                    hints_clone.borrow_mut().select_prev(&browser);
+                    hints_clone.borrow_mut().select_prev(browser_wk);
                     return glib::Propagation::Stop;
                 }
                 _ if keyval.to_unicode().is_some_and(|c| c.is_ascii_graphic()) => {
                     if let Some(c) = keyval.to_unicode() {
-                        hints_clone.borrow_mut().handle_key(c, &browser);
+                        hints_clone.borrow_mut().handle_key(c, browser_wk);
                     }
                     return glib::Propagation::Stop;
                 }
                 _ => {
-                    hints_clone.borrow_mut().deactivate(&browser);
+                    hints_clone.borrow_mut().deactivate(browser_wk);
                     return glib::Propagation::Stop;
                 }
             }
@@ -470,9 +477,12 @@ fn build_window(
         // vim convention that insert mode "owns" the keyboard until
         // you explicitly leave it.
         if input_mode_clone.is_active() {
+            let Some(browser_ref_wk) = browser_ref.as_webkit() else {
+                return glib::Propagation::Proceed;
+            };
             match keyval {
                 gdk::Key::Escape => {
-                    input_mode_clone.deactivate(&browser_ref);
+                    input_mode_clone.deactivate(browser_ref_wk);
                     return glib::Propagation::Stop;
                 }
                 _ => {
@@ -485,7 +495,7 @@ fn build_window(
                     // that keystroke.
                     if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
                         if binding.action == "insert" {
-                            input_mode_clone.focus_next(&browser_ref);
+                            input_mode_clone.focus_next(browser_ref_wk);
                             return glib::Propagation::Stop;
                         }
                     }
@@ -497,11 +507,15 @@ fn build_window(
         if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
             match binding.action.as_str() {
                 "hint" => {
-                    hints_clone.borrow_mut().activate(&browser);
+                    if let Some(browser_wk) = browser.as_webkit() {
+                        hints_clone.borrow_mut().activate(browser_wk);
+                    }
                     return glib::Propagation::Stop;
                 }
                 "insert" => {
-                    input_mode_clone.activate_and_focus_first(&browser_ref);
+                    if let Some(browser_ref_wk) = browser_ref.as_webkit() {
+                        input_mode_clone.activate_and_focus_first(browser_ref_wk);
+                    }
                     // Consume the Ctrl+i keypress itself — the page
                     // shouldn't see it once we're about to hand it
                     // keyboard control.
@@ -832,17 +846,16 @@ fn build_window(
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
                                         bar.unparent();
                                     }
-                                    let settings_box = settings::show_settings_overlay(&overlay_cmd, cfg_cmd.clone(), &browser_cmd);
-                                    // Escape-to-close is handled centrally at the
-                                    // window level (checked first, ahead of the
-                                    // capture-phase focus gate) rather than via a
-                                    // widget-local controller here — same
-                                    // reliable pattern as hints/find, not
-                                    // dependent on grab_focus() correctly
-                                    // threading through to a bubble-phase
-                                    // handler on this specific box.
-                                    *settings_overlay_cmd.borrow_mut() = Some(settings_box.clone());
-                                    settings_box.grab_focus();
+                                    let settings_box = if let Some(browser_cmd_wk) = browser_cmd.as_webkit() {
+                                        Some(settings::show_settings_overlay(&overlay_cmd, cfg_cmd.clone(), browser_cmd_wk))
+                                    } else {
+                                        eprintln!("Settings overlay not available for CEF-backed tabs yet");
+                                        None
+                                    };
+                                    if let Some(settings_box) = settings_box {
+                                        *settings_overlay_cmd.borrow_mut() = Some(settings_box.clone());
+                                        settings_box.grab_focus();
+                                    }
                                 }
                                 command::Command::NewWindowOpen(url) => {
                                     let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), Some(&url));
@@ -887,11 +900,15 @@ fn build_window(
                                     }
                                 }
                                 command::Command::Find(query) => {
-                                    find_overlay_cmd.borrow_mut().activate(&overlay_cmd, &wv_for_cmd);
-                                    if let Some(ent) = &find_overlay_cmd.borrow().entry {
-                                        ent.set_text(&query);
-                                        ent.set_position(-1);
-                                        ent.grab_focus();
+                                    if let Some(wv_for_cmd_wk) = wv_for_cmd.as_webkit() {
+                                        find_overlay_cmd.borrow_mut().activate(&overlay_cmd, wv_for_cmd_wk);
+                                        if let Some(ent) = &find_overlay_cmd.borrow().entry {
+                                            ent.set_text(&query);
+                                            ent.set_position(-1);
+                                            ent.grab_focus();
+                                        }
+                                    } else {
+                                        eprintln!("Find not available for CEF-backed tabs yet");
                                     }
                                 }
                                 command::Command::Downloads => {
@@ -907,10 +924,14 @@ fn build_window(
                                     }
                                 }
                                 command::Command::ClearSiteData => {
-                                    session_mgr_cmd.borrow().clear_all_site_data(&wv_for_cmd);
+                                    if let Some(wv_wk) = wv_for_cmd.as_webkit() {
+                                        session_mgr_cmd.borrow().clear_all_site_data(wv_wk);
+                                    }
                                 }
                                 command::Command::ClearCookies => {
-                                    session_mgr_cmd.borrow().clear_cookies(&wv_for_cmd);
+                                    if let Some(wv_wk) = wv_for_cmd.as_webkit() {
+                                        session_mgr_cmd.borrow().clear_cookies(wv_wk);
+                                    }
                                 }
                                 command::Command::History => {
                                     let hist_box = show_history_overlay(&overlay_cmd, history_mgr_cmd.clone());
@@ -1164,7 +1185,11 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 "find" => {
-                    find_overlay_clone.borrow_mut().activate(&overlay_clone, &browser_ref);
+                    if let Some(browser_ref_wk) = browser_ref.as_webkit() {
+                        find_overlay_clone.borrow_mut().activate(&overlay_clone, browser_ref_wk);
+                    } else {
+                        eprintln!("Find not available for CEF-backed tabs yet");
+                    }
                     return glib::Propagation::Stop;
                 }
                 "reload" => {
@@ -1202,7 +1227,11 @@ fn build_window(
     // them silently do nothing until the user clicks into the page
     // first. Grab focus explicitly so keybindings work immediately.
     browser_watch.widget().grab_focus();
-    ThemeManager::start_watch(tm_watch, &browser_watch, &noctalia_provider_watch, cfg_watch);
+    if let Some(browser_watch_wk) = browser_watch.as_webkit() {
+        ThemeManager::start_watch(tm_watch, browser_watch_wk, &noctalia_provider_watch, cfg_watch);
+    } else {
+        eprintln!("Theme watch (recolor-on-change) not available for CEF-backed tabs yet");
+    }
     window
 }
 
