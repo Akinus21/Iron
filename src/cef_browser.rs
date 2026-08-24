@@ -97,17 +97,22 @@ pub fn cef_shutdown() {
 }
 
 // --- Minimal App/Client, no browser-process handler customization yet ---
-// TODO: implement ImplBrowserProcessHandler if/when we need scheme
-// registration, command-line tweaks per Iron's own flags, etc.
-struct SimpleAppImpl;
-cef::wrap_app!(SimpleApp, SimpleAppImpl);
-impl ImplApp for SimpleAppImpl {}
-
-struct SimpleClientImpl {
-    browser: RefCell<Option<Browser>>,
+// TODO: add methods inside these `impl App {}` / `impl Client {}` blocks
+// (e.g. get_browser_process_handler, get_life_span_handler) once we
+// need scheme registration, command-line tweaks, or lifecycle hooks —
+// the wrap_app!/wrap_client! macros below generate the whole struct
+// (including the required cef_object refcounting field, Clone, and
+// the ImplApp/ImplClient impls) from whatever's declared here; you
+// don't define the struct yourself.
+cef::wrap_app! {
+    pub struct SimpleApp;
+    impl App {}
 }
-cef::wrap_client!(SimpleClient, SimpleClientImpl);
-impl Client for SimpleClientImpl {}
+
+cef::wrap_client! {
+    pub struct SimpleClient;
+    impl Client {}
+}
 
 #[derive(Clone)]
 pub struct CefBrowserWrapper {
