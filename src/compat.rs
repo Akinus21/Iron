@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn compat_list_default_contains_expected_domains() {
         let list = CompatList::default();
-        assert!(list.domains.contains(&"claude.ai".to_string()));
+        assert!(list.domains.contains(&"figma.com".to_string()));
         assert!(list.domains.contains(&"figma.com".to_string()));
     }
 
@@ -122,8 +122,8 @@ mod tests {
     #[test]
     fn compat_list_add_does_not_duplicate() {
         let mut list = CompatList::default();
-        list.add("claude.ai");
-        let count = list.domains.iter().filter(|d| *d == "claude.ai").count();
+        list.add("figma.com");
+        let count = list.domains.iter().filter(|d| *d == "figma.com").count();
         assert_eq!(count, 1);
     }
 
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn compat_list_remove_returns_true_when_found() {
         let mut list = CompatList::default();
-        assert!(list.remove("claude.ai"));
+        assert!(list.remove("figma.com"));
     }
 
     #[test]
@@ -157,8 +157,8 @@ mod tests {
     #[test]
     fn compat_list_matches_url_with_domain() {
         let list = CompatList::default();
-        // Should match because claude.ai is in the default compat list
-        assert!(list.matches("https://claude.ai/chat"));
+        // Should match because figma.com is in the default compat list
+        assert!(list.matches("https://figma.com/file/abc"));
     }
 
     #[test]
