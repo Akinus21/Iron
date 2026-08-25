@@ -169,7 +169,7 @@ jobs:
         # rather than silently producing a WebKit-only binary.
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo install cef --version "151" --features linux-x11 --locked
+          cargo install cef --version "^151" --features linux-x11 --locked
           rm -rf /tmp/iron-bundle
           bundle-cef-app iron --release --output /tmp/iron-bundle
           ls -la /tmp/iron-bundle
@@ -269,11 +269,10 @@ jobs:
           git clone "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" /tmp/tap
           cd /tmp/tap
           FORMULA_PATH="Formula/iron.rb"
-          if [ ! -f "$FORMULA_PATH" ]; then
-            echo "No existing formula at $FORMULA_PATH — creating one"
-            mkdir -p Formula
-            VER=${{ steps.version.outputs.NEW_VERSION }}
-            cat > "$FORMULA_PATH" << FORMULA_EOF
+          echo "Regenerating formula: $FORMULA_PATH"
+          mkdir -p Formula
+          VER=${{ steps.version.outputs.NEW_VERSION }}
+          cat > "$FORMULA_PATH" << FORMULA_EOF
           class Iron < Formula
             desc "A GTK4 keyboard-driven web browser for BlueAK"
             homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
@@ -288,7 +287,11 @@ jobs:
             end
 
             def install
-              bin.install "iron"
+              # CEF loads libcef.so, icudtl.dat, *.pak resources, and
+              # locale files from beside the executable, not from any
+              # system path — install the entire bundle, not just the
+              # binary, or iron will crash on launch missing its runtime.
+              bin.install Dir["*"]
             end
 
             test do
@@ -301,8 +304,6 @@ jobs:
             end
           end
           FORMULA_EOF
-            echo "Created formula skeleton — sed steps below will fill in real version/sha values"
-          fi
           echo "Using formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
