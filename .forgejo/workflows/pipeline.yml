@@ -167,9 +167,36 @@ jobs:
         # `-F linux-x11` — Cargo.toml aliases that feature to our real
         # `cef` feature so this activates the CEF engine correctly
         # rather than silently producing a WebKit-only binary.
+        # NOTE: bundle-cef-app needs CEF_PATH set to the CEF directory
+        # downloaded during the Build step above — see the run script
+        # for why (cargo install's temp OUT_DIR is cleaned up, leaving
+        # the baked-in path stale).
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
           cargo install cef --version "^151" --features linux-x11 --locked
+
+          # bundle-cef-app calls cef_dll_sys::get_cef_dir().unwrap() to
+          # locate the CEF binary distribution.  When the tool was
+          # installed via `cargo install cef`, cef-dll-sys's build.rs
+          # downloaded CEF into a *temporary* OUT_DIR that was cleaned up
+          # after install — so the path baked into the binary via
+          # env!("OUT_DIR") no longer exists, get_cef_dir() returns None,
+          # and the unwrap() panics.
+          #
+          # The earlier `cargo build --release --features cef` step above
+          # also compiled cef-dll-sys, downloading CEF into that build's
+          # OUT_DIR under target/release/build/cef-dll-sys-*/out/.  That
+          # directory still exists.  Setting CEF_PATH tells get_cef_dir()
+          # to look there instead of the stale baked-in OUT_DIR.
+          CEF_DIR=$(find target/release/build -path '*/out/cef_linux_x86_64' -type d 2>/dev/null | head -1)
+          if [ -z "$CEF_DIR" ]; then
+            echo "ERROR: CEF directory not found in target/release/build — was cef-dll-sys compiled in the Build step?"
+            find target/release/build -maxdepth 3 -name 'cef_*' -type d 2>/dev/null || true
+            exit 1
+          fi
+          echo "Found CEF at: $CEF_DIR"
+          export CEF_PATH="$CEF_DIR"
+
           rm -rf /tmp/iron-bundle
           bundle-cef-app iron --release --output /tmp/iron-bundle
           ls -la /tmp/iron-bundle
