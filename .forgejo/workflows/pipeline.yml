@@ -161,45 +161,90 @@ jobs:
         # libcef.so, icudtl.dat, *.pak resources, and locale files
         # from beside the executable, not from any system path — see
         # https://bitbucket.org/chromiumembedded/cef/wiki/GeneralUsage.md#markdown-header-linux.
-        # bundle-cef-app (a bin target shipped by the `cef` crate
-        # itself) assembles all of that plus the built executable into
-        # one directory. It drives its own `cargo build`, hardcoded to
-        # `-F linux-x11` — Cargo.toml aliases that feature to our real
-        # `cef` feature so this activates the CEF engine correctly
-        # rather than silently producing a WebKit-only binary.
-        # NOTE: bundle-cef-app needs CEF_PATH set to the CEF directory
-        # downloaded during the Build step above — see the run script
-        # for why (cargo install's temp OUT_DIR is cleaned up, leaving
-        # the baked-in path stale).
+        #
+        # We DON'T use `bundle-cef-app` here (the bin target from the
+        # `cef` crate) because it's fundamentally broken in a CI
+        # context after `cargo install`:
+        #   1. `cargo install cef` bakes a temporary OUT_DIR into the
+        #      binary via env!("OUT_DIR"), then cleans up that temp
+        #      dir — so get_cef_dir().unwrap() panics at runtime.
+        #   2. Even with CEF_PATH set to fix the panic, bundle-cef-app
+        #      runs its own internal `cargo build`, which triggers
+        #      cef-dll-sys's build.rs again. The build.rs expects a
+        #      versioned subdirectory structure ({CEF_PATH}/{version}/
+        #      cef_linux_x86_64/) that doesn't match our layout, re-
+        #      downloads CEF to a different path, and the linker can't
+        #      find -lcef.
+        #
+        # Instead, we assemble the bundle manually. The earlier Build
+        # step already compiled cef-dll-sys, which:
+        #   - Downloaded CEF to target/release/build/cef-dll-sys-*/out/
+        #     cef_linux_x86_64/ (libcef.so, icudtl.dat, *.pak, locales/)
+        #   - Called copy_cef_runtime_files() to copy all of those into
+        #     target/release/ alongside the built iron binary
+        #
+        # So everything the bundle needs is already in target/release/.
+        # We just need to create a clean output directory, copy the
+        # binary and CEF runtime files into it, and tar it up — the
+        # same three operations bundle-cef-app's bundle() function
+        # does (see cef/src/build_util/linux.rs), without any of the
+        # cargo install / second build / CEF_PATH resolution problems.
         run: |
           source $HOME/.cargo/env 2>/dev/null || true
-          cargo install cef --version "^151" --features linux-x11 --locked
+          rm -rf /tmp/iron-bundle
+          mkdir -p /tmp/iron-bundle/locales
 
-          # bundle-cef-app calls cef_dll_sys::get_cef_dir().unwrap() to
-          # locate the CEF binary distribution.  When the tool was
-          # installed via `cargo install cef`, cef-dll-sys's build.rs
-          # downloaded CEF into a *temporary* OUT_DIR that was cleaned up
-          # after install — so the path baked into the binary via
-          # env!("OUT_DIR") no longer exists, get_cef_dir() returns None,
-          # and the unwrap() panics.
-          #
-          # The earlier `cargo build --release --features cef` step above
-          # also compiled cef-dll-sys, downloading CEF into that build's
-          # OUT_DIR under target/release/build/cef-dll-sys-*/out/.  That
-          # directory still exists.  Setting CEF_PATH tells get_cef_dir()
-          # to look there instead of the stale baked-in OUT_DIR.
-          CEF_DIR=$(find target/release/build -path '*/out/cef_linux_x86_64' -type d 2>/dev/null | head -1)
-          if [ -z "$CEF_DIR" ]; then
+          # Verify the iron binary exists from the Build step
+          if [ ! -f target/release/iron ]; then
+            echo "ERROR: target/release/iron not found — was the Build step run with --features cef?"
+            exit 1
+          fi
+
+          # Copy the built binary
+          cp target/release/iron /tmp/iron-bundle/
+          chmod +x /tmp/iron-bundle/iron
+
+          # Copy CEF runtime files that cef-dll-sys's build.rs already
+          # placed in target/release/ (libcef.so, icudtl.dat, *.pak,
+          # *.dat, License.txt, etc.). Also check the original CEF
+          # download directory in case copy_cef_runtime_files missed
+          # anything.
+          CEF_SRC_DIR=$(find target/release/build -path '*/out/cef_linux_x86_64' -type d 2>/dev/null | head -1)
+          if [ -z "$CEF_SRC_DIR" ]; then
             echo "ERROR: CEF directory not found in target/release/build — was cef-dll-sys compiled in the Build step?"
             find target/release/build -maxdepth 3 -name 'cef_*' -type d 2>/dev/null || true
             exit 1
           fi
-          echo "Found CEF at: $CEF_DIR"
-          export CEF_PATH="$CEF_DIR"
+          echo "CEF source directory: $CEF_SRC_DIR"
 
-          rm -rf /tmp/iron-bundle
-          bundle-cef-app iron --release --output /tmp/iron-bundle
-          ls -la /tmp/iron-bundle
+          # Copy all files (not directories) from the CEF dir into the bundle
+          # This gets libcef.so, icudtl.dat, *.pak, chrome-sandbox, etc.
+          for f in "$CEF_SRC_DIR"/*; do
+            if [ -f "$f" ]; then
+              cp "$f" /tmp/iron-bundle/
+            fi
+          done
+
+          # Copy locales subdirectory
+          if [ -d "$CEF_SRC_DIR/locales" ]; then
+            cp "$CEF_SRC_DIR"/locales/* /tmp/iron-bundle/locales/
+          else
+            echo "WARNING: No locales directory found in $CEF_SRC_DIR"
+          fi
+
+          echo "=== Bundle contents ==="
+          ls -la /tmp/iron-bundle/
+          echo "=== Bundle locales ==="
+          ls /tmp/iron-bundle/locales/ | head -5
+          echo "=== Verifying critical files ==="
+          for required in iron libcef.so icudtl.dat; do
+            if [ ! -f "/tmp/iron-bundle/$required" ]; then
+              echo "ERROR: Missing required file: $required"
+              exit 1
+            fi
+            echo "  OK: $required present"
+          done
+
           tar czf /tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz -C /tmp/iron-bundle .
 
       - name: Generate release notes
