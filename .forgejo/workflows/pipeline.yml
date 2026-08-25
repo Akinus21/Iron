@@ -85,10 +85,10 @@ jobs:
         run: |
           (sudo apt-get update -qq && sudo apt-get install -y -qq \
             libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
-            libx11-dev pkg-config) \
+            libx11-dev pkg-config patchelf) \
           || (apt-get update -qq && apt-get install -y -qq \
             libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
-            libx11-dev pkg-config)
+            libx11-dev pkg-config patchelf)
 
       - name: Clean cache
         run: |
@@ -203,6 +203,15 @@ jobs:
           # Copy the built binary
           cp target/release/iron /tmp/iron-bundle/
           chmod +x /tmp/iron-bundle/iron
+
+          # Set RPATH to $ORIGIN so the dynamic linker searches
+          # the binary's own directory for libcef.so and other
+          # shared libraries at runtime. Without this, the linker
+          # only searches system library paths and LD_LIBRARY_PATH,
+          # and libcef.so (installed alongside iron by the formula)
+          # is not found.
+          patchelf --set-rpath '$ORIGIN' /tmp/iron-bundle/iron || \
+            echo "WARNING: patchelf not available, binary will need LD_LIBRARY_PATH wrapper"
 
           # Copy CEF runtime files that cef-dll-sys's build.rs already
           # placed in target/release/ (libcef.so, icudtl.dat, *.pak,
@@ -377,6 +386,18 @@ jobs:
               # system path — install the entire bundle, not just the
               # binary, or iron will crash on launch missing its runtime.
               bin.install Dir["*"]
+
+              # The iron binary's RPATH includes $ORIGIN (set via
+              # patchelf in CI), so the dynamic linker should find
+              # libcef.so alongside it. As a fallback for older
+              # releases or if patchelf wasn't available, wrap the
+              # binary with a script that sets LD_LIBRARY_PATH.
+              mv bin/"iron", bin/"iron.bin"
+              (bin/"iron").write <<~SH
+                #!/bin/bash
+                export LD_LIBRARY_PATH="#{bin}:$LD_LIBRARY_PATH"
+                exec "#{bin}/iron.bin" "$@"
+              SH
             end
 
             test do
