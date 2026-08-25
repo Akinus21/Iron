@@ -156,6 +156,25 @@ jobs:
       # hang/fail rather than exit cleanly, so build + test passing
       # is the correctness bar for this pipeline.
 
+      - name: Bundle CEF runtime
+        # A bare `iron` binary can't run on its own: CEF loads
+        # libcef.so, icudtl.dat, *.pak resources, and locale files
+        # from beside the executable, not from any system path — see
+        # https://bitbucket.org/chromiumembedded/cef/wiki/GeneralUsage.md#markdown-header-linux.
+        # bundle-cef-app (a bin target shipped by the `cef` crate
+        # itself) assembles all of that plus the built executable into
+        # one directory. It drives its own `cargo build`, hardcoded to
+        # `-F linux-x11` — Cargo.toml aliases that feature to our real
+        # `cef` feature so this activates the CEF engine correctly
+        # rather than silently producing a WebKit-only binary.
+        run: |
+          source $HOME/.cargo/env 2>/dev/null || true
+          cargo install cef --version "151" --features linux-x11 --locked
+          rm -rf /tmp/iron-bundle
+          bundle-cef-app iron --release --output /tmp/iron-bundle
+          ls -la /tmp/iron-bundle
+          tar czf /tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz -C /tmp/iron-bundle .
+
       - name: Generate release notes
         run: |
           echo "Generate notes step starting"
@@ -175,10 +194,10 @@ jobs:
           echo "Upload artifact step starting"
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
             -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
-          curl -s -X POST "$UPLOAD_URL?name=iron-v${{ steps.version.outputs.NEW_VERSION }}" \
+          curl -s -X POST "$UPLOAD_URL?name=iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/octet-stream" \
-            --data-binary "@target/release/iron"
+            --data-binary "@/tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz"
 
       - name: Build bottle
         if: env.BREW_TAP_ENABLED == 'true'
@@ -189,10 +208,19 @@ jobs:
         # gcc-aarch64-linux-gnu alone doesn't provide that. Not
         # attempting it here; add an arm64_linux job later if a
         # proper cross sysroot (or a native arm64 runner) is set up.
+        #
+        # Ships the whole CEF bundle dir under bin/, not just the
+        # executable — a bare `iron` binary can't find libcef.so or
+        # CEF's resource files without them sitting alongside it (see
+        # the "Bundle CEF runtime" step above). `bin.install "iron"`
+        # in the formula only makes the binary itself the `iron`
+        # command; brew still needs the sibling files physically
+        # present in the same bin/ directory for the dynamic loader to
+        # find them at runtime.
         run: |
           echo "Build bottle step starting"
           mkdir -p /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin
-          cp target/release/iron /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin/
+          cp -r /tmp/iron-bundle/. /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin/
           chmod +x /tmp/bottles/iron/${{ steps.version.outputs.NEW_VERSION }}/bin/iron
           tar czf /tmp/iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz -C /tmp/bottles iron
           echo "x86_64 bottle created"
@@ -249,7 +277,7 @@ jobs:
           class Iron < Formula
             desc "A GTK4 keyboard-driven web browser for BlueAK"
             homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-            url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER"
+            url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz"
             version "$VER"
             sha256 "PLACEHOLDER"
             license "MIT"
@@ -278,8 +306,8 @@ jobs:
           echo "Using formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
-          sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
-          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
+          sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz\"|" "$FORMULA_PATH"
+          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz" | shasum -a 256 | cut -d' ' -f1)
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
           sed -i "s|root_url \".*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
