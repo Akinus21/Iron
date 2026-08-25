@@ -253,13 +253,26 @@ jobs:
           git log --oneline -30 > /tmp/notes.txt
 
       - name: Create release
+        # Use jq to construct the JSON payload safely — commit messages
+        # contain double quotes, backslashes, and other characters that
+        # break hand-built JSON strings. The old approach (tr '\n' '|'
+        # and string interpolation into a JSON template) produced invalid
+        # JSON when commit messages contained " or \, causing the Forgejo
+        # API to reject the request with "invalid character after object
+        # key:value pair".
         run: |
           echo "Create release step starting"
-          NOTES=$(cat /tmp/notes.txt | tr '\n' '|')
+          VER="${{ steps.version.outputs.NEW_VERSION }}"
+          NOTES=$(cat /tmp/notes.txt)
+          PAYLOAD=$(jq -cn \
+            --arg tag "v$VER" \
+            --arg name "v$VER" \
+            --arg body "$NOTES" \
+            '{tag_name:$tag, name:$name, body:$body}')
           curl -s -X POST "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases" \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"v${{ steps.version.outputs.NEW_VERSION }}\",\"name\":\"v${{ steps.version.outputs.NEW_VERSION }}\",\"body\":\"$NOTES\"}"
+            -d "$PAYLOAD"
 
       - name: Upload artifact
         run: |
