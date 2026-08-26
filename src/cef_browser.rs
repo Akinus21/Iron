@@ -108,9 +108,15 @@ pub fn cef_shutdown() {
 // path is what avoids that crash.
 
 // App has no state of its own (Iron doesn't use browser_process_handler
-// callbacks), so the unit-struct arm of the macro is enough.
+// callbacks), so the unit-struct arm of the macro is enough. The macro
+// requires an `impl App { ... }` block to be present even when empty —
+// the unit-struct arm is `struct Name ; impl App { ... }`, with the
+// `impl` on its own line. Without the `impl` block the macro aborts
+// with "missing tokens ... while trying to match keyword `impl`".
 cef::wrap_app! {
     pub struct SimpleApp;
+
+    impl App {}
 }
 
 // Client carries the shared slot the LifeSpanHandler fills in once CEF
