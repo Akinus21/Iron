@@ -26,9 +26,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cef::{
-    args::Args, browser_host_create_browser, sys, App, Browser, BrowserSettings, Client,
-    ImplApp, ImplBrowserHost, ImplClient, ImplLifeSpanHandler, LifeSpanHandler, LogSeverity,
-    Settings, WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
+    args::Args, browser_host_create_browser, rc::Rc, sys, App, Browser, BrowserSettings, Client,
+    ImplApp, ImplBrowser, ImplBrowserHost, ImplClient, ImplLifeSpanHandler, LifeSpanHandler,
+    LogSeverity, Settings, WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
 };
 
 thread_local! {
@@ -109,13 +109,25 @@ pub fn cef_shutdown() {
 // path is what avoids that crash.
 
 // App has no state of its own (Iron doesn't use browser_process_handler
-// callbacks), so the unit-struct arm of the macro is enough. The macro
-// requires an `impl App { ... }` block to be present even when empty —
-// the unit-struct arm is `struct Name ; impl App { ... }`, with the
-// `impl` on its own line. Without the `impl` block the macro aborts
-// with "missing tokens ... while trying to match keyword `impl`".
+// callbacks), so the fielded-empty-struct arm of the macro is enough.
+// The legacy `struct Name;` arm (used in earlier commits) self-recurses
+// into arm 2 internally — in `cef 151.8.0+151.3.24`, that recursive
+// `wrap_app!` lookup fails because the macro is re-exported via
+// `pub use bindings::*;` and Rust's macro hygiene treats the
+// self-recursion as out-of-scope, raising E0433 ("cannot find macro
+// `wrap_app` in this scope") even at the *outer* `cef::wrap_app!`
+// call site. Routing through arm 2 directly with empty fields skips
+// the recursion entirely and produces the same `pub fn new(...) ->
+// App` + `impl WrapApp` + `impl ImplApp` + `impl Clone` + `impl Rc`
+// + inner `cef_object` field set. The empty `impl App {}` is still
+// required: arm 2 requires an `impl App { ... }` block to be present
+// even when empty (macro aborts without it with "missing tokens ...
+// while trying to match keyword `impl`"). Note this also changes
+// `WrapApp` reachability — the macro emits unqualified `impl WrapApp
+// for $name`, so `WrapApp` (and `ImplApp`) must already be `use`'d
+// at the call site, which they are above.
 cef::wrap_app! {
-    pub struct SimpleApp;
+    pub struct SimpleApp {}
 
     impl App {}
 }
