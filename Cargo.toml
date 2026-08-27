@@ -8,8 +8,8 @@ repository = "https://github.com/Akinus21/Iron"
 
 [dependencies]
 adw = { package = "libadwaita", version = "0.9" }
-gtk4 = ">=0.11.4, <0.12"
-gdk4 = ">=0.11.4, <0.12"
+gtk4 = ">=0.11, <=0.11.2"
+gdk4 = "0.11"
 glib = "0.22"
 gio = "0.22"
 webkit6 = "0.6"
