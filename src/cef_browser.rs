@@ -27,7 +27,8 @@ use std::rc::Rc;
 
 use cef::{
     args::Args, browser_host_create_browser, sys, App, Browser, BrowserSettings, Client,
-    ImplBrowserHost, LifeSpanHandler, LogSeverity, Settings, WindowInfo,
+    ImplApp, ImplBrowserHost, ImplClient, ImplLifeSpanHandler, LifeSpanHandler, LogSeverity,
+    Settings, WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
 };
 
 thread_local! {
