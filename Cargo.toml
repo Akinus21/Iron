@@ -25,11 +25,12 @@ once_cell = "1.19"
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 x11 = "2.21"
 # CEF binding for the WebKit/CEF hybrid engine. Optional — only pulled in
-# and compiled with `--features cef`. Verify the feature name below
-# (e.g. "linux-x11") against the installed `cef` crate version's docs.rs
-# page; it's accurate as of the tauri-apps/cef-rs README at time of
-# writing but cef-rs's feature flags have moved before.
-cef = { version = "151", optional = true, features = ["linux-x11"] }
+# and compiled with `--features cef`. The `linux-x11` feature on the `cef`
+# crate only affects the `bundle-cef-app` packaging tool, not the
+# bindings/macros/traits we use here — so it's intentionally NOT enabled
+# on the dep itself. Iron's own `linux-x11` feature (below) is a separate
+# alias that activates `cef` when `bundle-cef-app` invokes us.
+cef = { version = "151", optional = true }
 gdk4-x11 = { version = "0.11", optional = true }
 
 [dev-dependencies]
