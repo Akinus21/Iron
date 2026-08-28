@@ -135,6 +135,34 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     settings.no_sandbox = 1;
     settings.disable_signal_handlers = 1;
 
+    // Tell Chromium not to spawn a GPU subprocess. The GPU process
+    // launches as its own CEF subprocess and tries to initialize
+    // OpenGL via the X server; on Wayland+Xwayland setups (and
+    // generally any GTK windowed embed) it consistently fails with
+    // `GPU process launch failed: error_code=1002` followed by the
+    // FATAL `GPU process isn't usable. Goodbye.` from
+    // `gpu_data_manager_impl_private.cc:417` that traps the process.
+    //
+    // This is the upstream `cef-rs` recommendation for windowed GTK
+    // embeds (see the cef-rs README and examples/cefsimple), and
+    // matches what every CEF-on-Linux-GTK integration does — there's
+    // no X11/EGL/GLX stack initialization that's reliably portable
+    // across Wayland compositors. Skipping the GPU process leaves
+    // Chromium in software-rendering mode, which is what the user
+    // actually wants here anyway (Iron's GTK4 chrome is the visible
+    // window; the CEF browser view renders into an X11 child window
+    // that we resize by hand).
+    //
+    // The CommandLine is created during `cef::execute_process` above
+    // (it consumes the `--type=` flag CEF uses to identify its own
+    // subprocesses), so appending switches here — after execute_process,
+    // before initialize — is the canonical placement.
+    let cmd_line = command_line_get_global()
+        .expect("command_line_get_global must succeed after execute_process");
+    cmd_line.append_switch(Some(&CefString::from("disable-gpu")));
+    cmd_line.append_switch(Some(&CefString::from("disable-gpu-compositing")));
+    cmd_line.append_switch(Some(&CefString::from("disable-software-rasterizer")));
+
     cef::initialize(
         Some(args.as_main_args()),
         Some(&settings),
