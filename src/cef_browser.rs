@@ -26,10 +26,27 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cef::{
-    args::Args, browser_host_create_browser, rc::Rc, sys, App, Browser, BrowserSettings, Client,
-    ImplApp, ImplBrowser, ImplBrowserHost, ImplClient, ImplLifeSpanHandler, LifeSpanHandler,
-    LogSeverity, Settings, WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
+    args::Args, browser_host_create_browser, sys, App, Browser, BrowserSettings, Client,
+    ImplApp, ImplBrowser, ImplBrowserHost, ImplClient, ImplFrame, ImplLifeSpanHandler,
+    LifeSpanHandler, LogSeverity, Settings, WindowInfo, WrapApp, WrapClient,
+    WrapLifeSpanHandler,
 };
+
+// The CEF `wrap_app!` / `wrap_client!` / `wrap_life_span_handler!`
+// macros emit, for each generated wrapper struct, an
+// `impl Clone for $name { ... rc_impl.interface.add_ref() ... }`
+// whose body calls the trait method `Rc::add_ref` (defined in cef
+// 151.8.0+151.3.24's `src/rc.rs:18` with a default body that calls
+// `self.as_base().add_ref()`). The struct types implement the trait
+// via the macro, but the *trait* must be in scope at the call site
+// for the method to resolve. Bringing it in via `as _` imports the
+// trait anonymously — its methods become callable on the types that
+// implement it, but no name is bound in either the type or value
+// namespace, so it does not collide with `std::rc::Rc` (which is
+// still used directly as the field type for
+// `slot: Rc<RefCell<Option<Browser>>>` and as the function-signature
+// type in `create_cef_browser_for_widget`).
+use cef::rc::Rc as _;
 
 thread_local! {
     static CEF_INITIALIZED: RefCell<bool> = RefCell::new(false);
