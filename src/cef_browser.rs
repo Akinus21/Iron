@@ -113,10 +113,27 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     let mut app = SimpleApp::new();
 
     // Step 3: Settings + initialize, passing the App.
+    //
+    // `no_sandbox = 1` is REQUIRED for Homebrew-bottle deployments:
+    // Chromium's zygote tries to launch in a SUID sandbox by default,
+    // and Homebrew formulas don't install setuid binaries (the
+    // `chrome-sandbox` SUID helper isn't shipped in the bottle).
+    // Without this, the zygote process hits `assert` at
+    // `zygote_host_impl_linux.cc:221` and the browser traps. The
+    // upstream `cefsimple` example follows the same pattern with
+    // `no_sandbox: !cfg!(feature = "sandbox") as _` — sandbox is off
+    // unless the consumer explicitly enables it.
+    //
+    // `disable_signal_handlers = 1` lets GTK's GLib main loop own
+    // SIGINT/SIGTERM. Without it, CEF installs its own handlers that
+    // race GTK's, and Ctrl+C in a terminal kills the process group
+    // messily rather than the GTK way.
     let mut settings = Settings::default();
     settings.windowless_rendering_enabled = 0;
     settings.multi_threaded_message_loop = 1;
     settings.log_severity = LogSeverity::WARNING;
+    settings.no_sandbox = 1;
+    settings.disable_signal_handlers = 1;
 
     cef::initialize(
         Some(args.as_main_args()),
