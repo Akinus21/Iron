@@ -10,7 +10,7 @@ env:
   GITHUB_REPOSITORY: ${{ github.repository }}
   BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
-  BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'false' }}
+  BREW_TAP_ENABLED:  ${{ vars.BREW_TAP_ENABLED || 'true' }}
   BREW_TAP_REPO:     ${{ vars.BREW_TAP_REPO || '' }}
   TAP_TOKEN:         ${{ secrets.TAP_TOKEN || '' }}
 
@@ -310,7 +310,6 @@ jobs:
             --data-binary "@/tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz"
 
       - name: Build bottle
-        if: env.BREW_TAP_ENABLED == 'true'
         # x86_64 only. Unlike a pure-Rust CLI (see anvil's pipeline),
         # cross-compiling a GTK4/libadwaita/WebKitGTK app to arm64
         # needs a full aarch64 sysroot with those libraries' -dev
@@ -336,7 +335,6 @@ jobs:
           echo "x86_64 bottle created"
 
       - name: Compute shasum
-        if: env.BREW_TAP_ENABLED == 'true'
         id: shasums
         run: |
           echo "Compute shasum step starting"
@@ -345,7 +343,6 @@ jobs:
           echo "x86_64: $X86_64_SHA"
 
       - name: Upload bottle
-        if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Upload bottle step starting"
           UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
