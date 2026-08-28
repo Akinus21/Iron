@@ -28,8 +28,8 @@ use std::rc::Rc;
 use cef::{
     args::Args, browser_host_create_browser, command_line_get_global, sys, App, Browser,
     BrowserSettings, CefString, Client, ImplApp, ImplBrowser, ImplBrowserHost, ImplClient,
-    ImplFrame, ImplLifeSpanHandler, LifeSpanHandler, LogSeverity, Settings, WindowInfo, WrapApp,
-    WrapClient, WrapLifeSpanHandler,
+    ImplCommandLine, ImplFrame, ImplLifeSpanHandler, LifeSpanHandler, LogSeverity, Settings,
+    WindowInfo, WrapApp, WrapClient, WrapLifeSpanHandler,
 };
 
 // The CEF `wrap_app!` / `wrap_client!` / `wrap_life_span_handler!`
