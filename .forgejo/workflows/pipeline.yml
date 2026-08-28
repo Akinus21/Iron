@@ -135,6 +135,22 @@ jobs:
           git reset --hard origin/main
           sed -i '/^\[package\]/,/^\[/ { s/^version = ".*"/version = "${{ steps.version.outputs.NEW_VERSION }}"/ }' Cargo.toml
           grep '^version = ' Cargo.toml
+          # Regenerate Cargo.lock against the freshly-bumped Cargo.toml
+          # so the *transitive* resolution of every dep (notably
+          # `cef` and `cef-dll-sys`, which share a CEF ABI version
+          # that the bundled libcef.so was downloaded to match) is
+          # committed alongside the version bump. Without a lockfile
+          # in the repo, every CI run re-resolves deps from scratch
+          # and can pull a slightly different patch version of `cef`
+          # than the bundled CEF runtime was built against —
+          # producing binaries whose struct sizes don't match
+          # libcef.so's expected sizes, which crashes as
+          # `CefApp_0_CToCpp called with invalid version -1` deep
+          # inside CEF's CToCpp ctor with no useful diagnostic.
+          # `cargo generate-lockfile` updates Cargo.lock without
+          # touching the registry cache, so it doesn't interfere
+          # with the subsequent `cargo build`.
+          cargo generate-lockfile --offline 2>/dev/null || cargo generate-lockfile
           git add -A
           git commit -m "chore: bump version to v${{ steps.version.outputs.NEW_VERSION }}"
           git tag "v${{ steps.version.outputs.NEW_VERSION }}"

@@ -71,6 +71,28 @@ thread_local! {
 pub fn cef_pre_gtk_init() -> Option<i32> {
     let args = Args::new();
 
+    // Version sanity check, BEFORE anything else touches libcef. The
+    // `api_hash` call asks the C side to confirm the running
+    // libcef.so matches the version of the `cef` crate we were
+    // compiled against. A mismatch (caused by a stale installed
+    // bottle vs. the binary's bundled CEF runtime, or a fresh
+    // `cargo build` re-resolving `cef = "151"` to a different patch
+    // than the bundled CEF) used to surface much later as the
+    // confusing `CefApp_0_CToCpp called with invalid version -1`
+    // crash inside CEF's CToCpp ctor when `cef::initialize` wraps
+    // our App pointer — panicking here instead, with the version
+    // numbers in the message, makes the actual cause visible.
+    //
+    // `CEF_API_VERSION_LAST` is the highest API version this `cef`
+    // crate (151.8.0+151.3.24) knows about. The C-side check fails
+    // if the loaded libcef.so was built against a newer API than
+    // the Rust bindings were generated for — exactly the failure
+    // mode a `cef-dll-sys`/`cef` patch-version drift produces.
+    //
+    // Safe to call before `execute_process` — it's a pure C-side
+    // ABI check, no subprocess or message-loop involvement.
+    let _ = cef::api_hash(sys::CEF_API_VERSION_LAST, 0);
+
     // Step 1: execute_process MUST run first. Pass None for the App here
     // (matches cef-rs's cefsimple reference: subprocess path doesn't need
     // an App, and constructing/passing one before this call is what

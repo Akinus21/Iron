@@ -42,7 +42,7 @@ x11 = "2.21"
 # bindings/macros/traits we use here — so it's intentionally NOT enabled
 # on the dep itself. Iron's own `linux-x11` feature (below) is a separate
 # alias that activates `cef` when `bundle-cef-app` invokes us.
-cef = { version = "151", optional = true }
+cef = { version = "=151.8.0+151.3.24", optional = true }
 gdk4-x11 = { version = "0.11", optional = true }
 
 [dev-dependencies]
