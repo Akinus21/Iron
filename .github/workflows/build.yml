@@ -187,7 +187,7 @@ jobs:
           TAP_DIR="/tmp/homebrew-tap"
 
           rm -rf "$TAP_DIR"
-          git clone "http://x-access-token:${GH_TOKEN}@${FORGEJO_HOST}/${TAP_REPO}.git" "$TAP_DIR"
+          git clone -c "url.http://.insteadOf=https://" "http://forgejobot:${GH_TOKEN}@${FORGEJO_HOST}/${TAP_REPO}.git" "$TAP_DIR"
           cd "$TAP_DIR"
 
           mkdir -p Formula
