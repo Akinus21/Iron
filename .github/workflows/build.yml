@@ -118,7 +118,7 @@ jobs:
 
           NEW_TAG="${{ steps.tag.outputs.new_tag }}"
           BINARY="target/release/iron"
-          FORGEJO_HOST="forge.akinus21.com"
+          FORGEJO_HOST="10.200.200.4:3000"
           FORGEJO_USER="akinus"
           FORGEJO_REPO="Iron"
 
@@ -143,7 +143,7 @@ jobs:
           RESPONSE=$(curl -s -X POST \
             -H "Authorization: token ${GH_TOKEN}" \
             -H "Content-Type: application/json" \
-            "https://${FORGEJO_HOST}/api/v1/repos/${FORGEJO_USER}/${FORGEJO_REPO}/releases" \
+            "http://${FORGEJO_HOST}/api/v1/repos/${FORGEJO_USER}/${FORGEJO_REPO}/releases" \
             -d "{
               \"tag_name\": \"${NEW_TAG}\",
               \"name\": \"${NEW_TAG}\",
@@ -163,7 +163,7 @@ jobs:
             -H "Authorization: token ${GH_TOKEN}" \
             -H "Content-Type: application/octet-stream" \
             --data-binary "@${BINARY}" \
-            "https://${FORGEJO_HOST}/api/v1/repos/${FORGEJO_USER}/${FORGEJO_REPO}/releases/${RELEASE_ID}/assets?name=iron"
+            "http://${FORGEJO_HOST}/api/v1/repos/${FORGEJO_USER}/${FORGEJO_REPO}/releases/${RELEASE_ID}/assets?name=iron"
 
           echo "sha256=$SHA256" >> $GITHUB_OUTPUT
           echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
@@ -178,16 +178,16 @@ jobs:
 
           NEW_TAG="${{ steps.tag.outputs.new_tag }}"
           SHA256="${{ steps.release.outputs.sha256 }}"
-          FORGEJO_HOST="forge.akinus21.com"
+          FORGEJO_HOST="10.200.200.4:3000"
           FORGEJO_USER="akinus"
           FORGEJO_REPO="Iron"
-          BINARY_URL="https://${FORGEJO_HOST}/${FORGEJO_USER}/${FORGEJO_REPO}/releases/download/${NEW_TAG}/iron"
+          BINARY_URL="http://${FORGEJO_HOST}/${FORGEJO_USER}/${FORGEJO_REPO}/releases/download/${NEW_TAG}/iron"
 
           TAP_REPO="akinus/homebrew-akinus21-forge"
           TAP_DIR="/tmp/homebrew-tap"
 
           rm -rf "$TAP_DIR"
-          git clone "https://x-access-token:${GH_TOKEN}@${FORGEJO_HOST}/${TAP_REPO}.git" "$TAP_DIR"
+          git clone "http://x-access-token:${GH_TOKEN}@${FORGEJO_HOST}/${TAP_REPO}.git" "$TAP_DIR"
           cd "$TAP_DIR"
 
           mkdir -p Formula
