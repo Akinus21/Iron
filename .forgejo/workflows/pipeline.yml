@@ -358,93 +358,28 @@ jobs:
         run: |
           echo "Update homebrew formula step starting"
           GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
-          # Trim whitespace from repo vars/secrets before building the
-          # clone URL — a stray trailing space in BREW_TAP_REPO (easy
-          # to introduce via copy-paste into the Forgejo variable) has
-          # previously produced a malformed URL like ".../repo .git"
-          # that git/curl reject outright with a confusing error.
-          TAP_REPO_CLEAN=$(printf '%s' "${{ env.BREW_TAP_REPO }}" | xargs)
-          TAP_TOKEN_CLEAN=$(printf '%s' "${{ env.TAP_TOKEN }}" | xargs)
-          if [ -z "$TAP_REPO_CLEAN" ]; then
-            echo "ERROR: BREW_TAP_REPO is empty after trimming — check the repo variable in Settings > Actions > Variables"
-            exit 1
-          fi
-          if [ -z "$TAP_TOKEN_CLEAN" ]; then
-            echo "ERROR: TAP_TOKEN is empty — check the repo secret in Settings > Actions > Secrets"
-            exit 1
-          fi
-          git clone "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" /tmp/tap
+          git clone "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
           cd /tmp/tap
-          FORMULA_PATH="Formula/iron.rb"
-          echo "Regenerating formula: $FORMULA_PATH"
-          mkdir -p Formula
-          VER=${{ steps.version.outputs.NEW_VERSION }}
-          cat > "$FORMULA_PATH" << FORMULA_EOF
-          class Iron < Formula
-            desc "A GTK4 keyboard-driven web browser for BlueAK"
-            homepage "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-            url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz"
-            version "$VER"
-            sha256 "PLACEHOLDER"
-            license "MIT"
-
-            bottle do
-              root_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
-              sha256 cellar: :any_skip_relocation, x86_64_linux: "PLACEHOLDER"
-            end
-
-            def install
-              # CEF loads libcef.so, icudtl.dat, *.pak resources, and
-              # locale files from beside the executable, not from any
-              # system path — install the entire bundle, not just the
-              # binary, or iron will crash on launch missing its runtime.
-              bin.install Dir["*"]
-
-              # The iron binary's RPATH includes $ORIGIN (set via
-              # patchelf in CI), so the dynamic linker should find
-              # libcef.so alongside it. As a fallback for older
-              # releases or if patchelf wasn't available, wrap the
-              # binary with a script that sets LD_LIBRARY_PATH.
-              mv bin/"iron", bin/"iron.bin"
-              (bin/"iron").write <<~SH
-                #!/bin/bash
-                export LD_LIBRARY_PATH="#{bin}:$LD_LIBRARY_PATH"
-                exec "#{bin}/iron.bin" "$@"
-              SH
-            end
-
-            test do
-              # Iron has no --version/--help flag (it's a GTK GUI app
-              # with no headless CLI mode — running it here would try
-              # to open a display and hang in brew's test sandbox), so
-              # just verify the binary was installed correctly.
-              assert_predicate bin/"iron", :exist?
-              assert_predicate bin/"iron", :executable?
-            end
-          end
-          FORMULA_EOF
-          echo "Using formula: $FORMULA_PATH"
+          FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
+          if [ -z "$FORMULA_PATH" ]; then
+            echo "ERROR: Formula not found in tap"
+            exit 1
+          fi
+          echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
-          sed -i "s|^  url \".*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz\"|" "$FORMULA_PATH"
-          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz" | shasum -a 256 | cut -d' ' -f1)
+          sed -i "s|^  url \".*"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
+          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-          sed -i "s|root_url \".*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          sed -i "s|root_url \".*"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
-          # Self-heal: strip any leftover `rebuild N` line. The bottle
-          # filenames this pipeline uploads never include a rebuild
-          # number, so a formula that declares one causes brew to look
-          # for a "...bottle.N.tar.gz" file that doesn't exist (404).
-          # This also cleans up a formula that was already created
-          # with a stray rebuild line before this fix landed.
-          sed -i '/^[[:space:]]*rebuild [0-9]\+[[:space:]]*$/d' "$FORMULA_PATH"
           rm -f /tmp/tap/Formula/iron.rb.bak
           cat "$FORMULA_PATH"
           git config user.email "$BOT_EMAIL"
           git config user.name "$BOT_NAME"
           git add -A
           git commit -m "chore: bump iron to v$VER"
-          git push "https://${TAP_TOKEN_CLEAN}@${GITHUB_SERVER_HOST}/${TAP_REPO_CLEAN}.git" main
+          git push "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" main
           echo "Formula updated and pushed"
 
       - name: Push
