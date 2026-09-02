@@ -377,8 +377,9 @@ jobs:
           # root_url has 4 leading spaces in formula
           sed -i "s|^    root_url \"[^\"]*\"|    root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
           # x86_64_linux and arm64_linux are hash keys on the sha256 cellar: line
-          sed -i 's|\\(sha256 cellar: :any_skip_relocation, x86_64_linux: ")[^"]*"|\\1${{ steps.shasums.outputs.X86_64_SHA }}"|' "$FORMULA_PATH"
-          sed -i 's|\\(sha256 cellar: :any_skip_relocation, arm64_linux:  ")[^"]*"|\\1${{ steps.shasums.outputs.ARM64_SHA }}"|' "$FORMULA_PATH"
+          # Replace the entire sha256 cellar: line instead of using backreferences
+          sed -i "s|^    sha256 cellar: :any_skip_relocation, x86_64_linux: \"[^"]*\"|    sha256 cellar: :any_skip_relocation, x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"|" "$FORMULA_PATH"
+          sed -i "s|^    sha256 cellar: :any_skip_relocation, arm64_linux:  \"[^"]*\"|    sha256 cellar: :any_skip_relocation, arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"|" "$FORMULA_PATH"
 
 
           rm -f /tmp/tap/Formula/iron.rb.bak
