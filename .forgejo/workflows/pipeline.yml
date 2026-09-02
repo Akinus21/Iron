@@ -372,19 +372,13 @@ jobs:
           # Use perl {} to avoid | delimiter issues (| is a shell pipe in double quotes)
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
 
-          perl -i -pe '
-            s{^  version "[^"]*"}{  version "\\$ENV{VER}"}e;
-            s{^  url "[^"]*"}{  url "\\$ENV{URL}"}e;
-            s{^  sha256 "[^"]*"}{  sha256 "\\$ENV{SOURCE_SHA}"}e;
-            s{^  root_url "[^"]*"}{  root_url "\\$ENV{ROOT_URL}"}e;
-            s{^    x86_64_linux: "[^"]*"}{    x86_64_linux: "\\$ENV{BOTTLE_SHA}"}e;
-          ' \
-            VER="$VER" \
-            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" \
-            SOURCE_SHA="$SOURCE_SHA" \
-            ROOT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER" \
-            BOTTLE_SHA="${{ steps.shasums.outputs.X86_64_SHA }}" \
-            "$FORMULA_PATH"
+          sed -i "s/^  version \"[^"]*\"/  version \"$VER\"/" "$FORMULA_PATH"
+          sed -i "s|^  url \"[^\"]*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
+          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+          sed -i "s|root_url \"[^\"]*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+          sed -i "s/arm64_linux:  \"[^\"]*\"/arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"/" "$FORMULA_PATH"
+
 
           rm -f /tmp/tap/Formula/iron.rb.bak
           cat "$FORMULA_PATH"
