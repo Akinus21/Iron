@@ -369,15 +369,16 @@ jobs:
           echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
 
-          # Use perl {} to avoid | delimiter issues (| is a shell pipe in double quotes)
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
 
           sed -i "s/^  version \"[^"]*\"/  version \"$VER\"/" "$FORMULA_PATH"
           sed -i "s|^  url \"[^\"]*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-          sed -i "s|root_url \"[^\"]*\"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
-          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
-          sed -i "s/arm64_linux:  \"[^\"]*\"/arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"/" "$FORMULA_PATH"
+          # root_url has 4 leading spaces in formula
+          sed -i "s|^    root_url \"[^\"]*\"|    root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          # x86_64_linux and arm64_linux are hash keys on the sha256 cellar: line
+          sed -i 's|\\(sha256 cellar: :any_skip_relocation, x86_64_linux: ")[^"]*"|\\1${{ steps.shasums.outputs.X86_64_SHA }}"|' "$FORMULA_PATH"
+          sed -i 's|\\(sha256 cellar: :any_skip_relocation, arm64_linux:  ")[^"]*"|\\1${{ steps.shasums.outputs.ARM64_SHA }}"|' "$FORMULA_PATH"
 
 
           rm -f /tmp/tap/Formula/iron.rb.bak
