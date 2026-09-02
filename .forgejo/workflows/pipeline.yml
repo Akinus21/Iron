@@ -373,11 +373,11 @@ jobs:
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
 
           perl -i -pe '
-            s{^  version "[^"]*"}{  version "$ENV{VER}"}e;
-            s{^  url "[^"]*"}{  url "$ENV{URL}"}e;
-            s{^  sha256 "[^"]*"}{  sha256 "$ENV{SOURCE_SHA}"}e;
-            s{^  root_url "[^"]*"}{  root_url "$ENV{ROOT_URL}"}e;
-            s{^    x86_64_linux: "[^"]*"}{    x86_64_linux: "$ENV{BOTTLE_SHA}"}e;
+            s{^  version "[^"]*"}{  version "\$ENV{VER}"}e;
+            s{^  url "[^"]*"}{  url "\$ENV{URL}"}e;
+            s{^  sha256 "[^"]*"}{  sha256 "\$ENV{SOURCE_SHA}"}e;
+            s{^  root_url "[^"]*"}{  root_url "\$ENV{ROOT_URL}"}e;
+            s{^    x86_64_linux: "[^"]*"}{    x86_64_linux: "\$ENV{BOTTLE_SHA}"}e;
           ' \
             VER="$VER" \
             URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" \
