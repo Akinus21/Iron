@@ -357,7 +357,7 @@ jobs:
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Update homebrew formula step starting"
-          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          GITHUB_SERVER_HOST=$(echo "$GITHUB_SERVER_URL" | sed 's|^https://||; s|^http://||')
           git clone "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
           cd /tmp/tap
           FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
