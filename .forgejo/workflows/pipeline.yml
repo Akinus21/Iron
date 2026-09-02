@@ -368,22 +368,24 @@ jobs:
           fi
           echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
-          sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
-          # Write sed commands to a temp file to avoid delimiter issues with |
-          cat > /tmp/update_formula.sh << 'SEDSCRIPT'
-          #!/bin/bash
-          FORMULA="$1"; VER="$2"; URL="$3"; SHA="$4"; ROOT_URL="$5"; BOTTLE="$6"
-          sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA"
-          sed -i "s|^  url \".*\"|  url \"$URL\"|" "$FORMULA"
-          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SHA\"/" "$FORMULA"
-          sed -i "s|root_url \".*\"|root_url \"$ROOT_URL\"|" "$FORMULA"
-          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"$BOTTLE\"/" "$FORMULA"
-SEDSCRIPT
-          chmod +x /tmp/update_formula.sh
+
+          # Use perl {} to avoid | delimiter issues (| is a shell pipe in double quotes)
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
-          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-          sed -i "s|root_url \".*"|root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
-          sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
+
+          perl -i -pe '
+            s{^  version "[^"]*"}{  version "$ENV{VER}"}e;
+            s{^  url "[^"]*"}{  url "$ENV{URL}"}e;
+            s{^  sha256 "[^"]*"}{  sha256 "$ENV{SOURCE_SHA}"}e;
+            s{^  root_url "[^"]*"}{  root_url "$ENV{ROOT_URL}"}e;
+            s{^    x86_64_linux: "[^"]*"}{    x86_64_linux: "$ENV{BOTTLE_SHA}"}e;
+          ' \
+            VER="$VER" \
+            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" \
+            SOURCE_SHA="$SOURCE_SHA" \
+            ROOT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER" \
+            BOTTLE_SHA="${{ steps.shasums.outputs.X86_64_SHA }}" \
+            "$FORMULA_PATH"
+
           rm -f /tmp/tap/Formula/iron.rb.bak
           cat "$FORMULA_PATH"
           git config user.email "$BOT_EMAIL"
