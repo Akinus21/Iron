@@ -369,15 +369,12 @@ jobs:
           fi
           echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
-          sed -i "s/^  version \"[^"]*\"/  version \"$VER\"/" "$FORMULA_PATH"
-          sed -i "s|^  url \"[^\"]*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
-          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-          sed -i "s|^    root_url \"[^\"]*\"|    root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
-          sed -i "s|^    sha256 cellar: :any_skip_relocation, x86_64_linux: \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"|" "$FORMULA_PATH"
-          sed -i "s|^    sha256 cellar: :any_skip_relocation, arm64_linux:  \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"|" "$FORMULA_PATH"
-          rm -f /tmp/tap/Formula/iron.rb.bak
-          cat "$FORMULA_PATH"
+          ROOT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
+          X86_64_SHA="${{ steps.shasums.outputs.X86_64_SHA }}"
+          ARM64_SHA="${{ steps.shasums.outputs.ARM64_SHA }}"
+          export VER SOURCE_SHA ROOT_URL X86_64_SHA ARM64_SHA
+          python3 /tmp/iron/scripts/update_formula.py "$FORMULA_PATH"
           git config user.email "$BOT_EMAIL"
           git config user.name "$BOT_NAME"
           git add -A
