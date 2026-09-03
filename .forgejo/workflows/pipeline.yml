@@ -353,7 +353,7 @@ jobs:
             --data-binary @/tmp/iron-${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.bottle.tar.gz
           echo "Bottle uploaded"
 
-      - name: Update package
+      - name: Run custom action
         run: |
           echo "Update package step starting"
           gh api -X GET /repos/${{ env.BREW_TAP_REPO }}/contents/Formula/iron.rb -o /tmp/iron.rb || {
