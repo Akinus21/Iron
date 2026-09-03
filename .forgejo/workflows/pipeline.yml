@@ -374,6 +374,7 @@ jobs:
           X86_64_SHA="${{ steps.shasums.outputs.X86_64_SHA }}"
           ARM64_SHA="${{ steps.shasums.outputs.ARM64_SHA }}"
           URL_FULL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz"
+          echo "DEBUG: FORMULA_PATH=$FORMULA_PATH VER=$VER X86=$X86_64_SHA"
           sed -i "s,\^  version \"[^\"]*\",  version \"$VER\"," "$FORMULA_PATH"
           sed -i "s,\^  url \"[^\"]*\",  url \"$URL_FULL\"," "$FORMULA_PATH"
           sed -i "s,\^  sha256 \"[^\"]*\",  sha256 \"$SOURCE_SHA\"," "$FORMULA_PATH"
