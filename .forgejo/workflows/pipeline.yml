@@ -6,7 +6,7 @@ on:
 
 env:
   GITHUB_TOKEN:       ${{ github.token }}
-  GITHUB_SERVER_URL:  ${{ 'https://forge.akinus21.com' }}
+  GITHUB_SERVER_URL:  ${{ 'forge.akinus21.com' }}
   GITHUB_REPOSITORY: ${{ github.repository }}
   BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
