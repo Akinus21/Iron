@@ -355,13 +355,8 @@ jobs:
 
       - name: Run custom action
         run: |
-          echo "Update package step starting"
-          gh api -X GET /repos/${{ env.BREW_TAP_REPO }}/contents/Formula/iron.rb -o /tmp/iron.rb || {
-            echo "Failed to fetch formula"
-            exit 1
-          }
-          echo "Formula fetched, first 10 lines:"
-          head /tmp/iron.rb
+          echo "Testing gh auth"
+          gh auth status
           echo "Done"
 
       - name: Push
