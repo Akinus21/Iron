@@ -354,10 +354,12 @@ jobs:
           echo "Bottle uploaded"
 
       - name: Update homebrew formula
-        if: env.BREW_TAP_ENABLED == 'true'
         run: |
+          if [ "$BREW_TAP_ENABLED" != "true" ] || [ -z "${{ vars.BREW_TAP_REPO }}" ]; then
+            echo "Homebrew update disabled or BREW_TAP_REPO not set, skipping"
+            exit 0
+          fi
           set -x
-          echo "=== HOMEREW STEP START ==="
           echo "BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
           echo "BREW_TAP_REPO=${{ vars.BREW_TAP_REPO }}"
           echo "DEBUG: step started, BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
