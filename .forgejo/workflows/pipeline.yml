@@ -356,6 +356,16 @@ jobs:
       - name: Update homebrew formula
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
+          echo "=== DEBUG ==="
+          echo "BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
+          echo "BREW_TAP_REPO=${{ env.BREW_TAP_REPO }}"
+          echo "TAP_TOKEN present=${{ env.TAP_TOKEN != '' }}"
+          echo "GITHUB_SERVER_URL=$GITHUB_SERVER_URL"
+          if [ -z "${{ env.TAP_TOKEN }}" ] || [ -z "${{ env.BREW_TAP_REPO }}" ]; then
+            echo "ERROR: TAP_TOKEN or BREW_TAP_REPO is empty"
+            exit 1
+          fi
+          echo "=== END DEBUG ==="
           echo "Update homebrew formula step starting"
           GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
           git clone "https://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
