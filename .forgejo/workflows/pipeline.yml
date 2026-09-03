@@ -354,7 +354,7 @@ jobs:
           echo "Bottle uploaded"
 
       - name: Update homebrew formula
-        if: env.BREW_TAP_ENABLED == 'true' && vars.BREW_TAP_REPO != ''
+        if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Update homebrew formula step starting"
           echo "DEBUG: step started, BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
