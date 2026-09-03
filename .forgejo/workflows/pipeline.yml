@@ -356,14 +356,12 @@ jobs:
       - name: Update package
         run: |
           echo "Update package step starting"
-          BREW_TAP_REPO="${{ vars.BREW_TAP_REPO }}"
-          TAP_TOKEN="${{ env.TAP_TOKEN }}"
-          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
-          SCHEME=$(echo "$GITHUB_SERVER_URL" | sed 's|:.*||')
-          echo "Fetching formula via API..."
-          curl -sL -o /tmp/iron.rb "${SCHEME}://${TAP_TOKEN}@${GITHUB_SERVER_HOST}/api/v1/repos/${BREW_TAP_REPO}/contents/Formula/iron.rb?ref=main"
-          echo "Formula fetched, showing first 10 lines:"
-          head /tmp/iron.rb || echo "File not found"
+          gh api -X GET /repos/${{ env.BREW_TAP_REPO }}/contents/Formula/iron.rb -o /tmp/iron.rb || {
+            echo "Failed to fetch formula"
+            exit 1
+          }
+          echo "Formula fetched, first 10 lines:"
+          head /tmp/iron.rb
           echo "Done"
 
       - name: Push
