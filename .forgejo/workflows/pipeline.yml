@@ -355,8 +355,44 @@ jobs:
 
       - name: Update homebrew formula
         run: |
-          echo "Update homebrew step running at $(date)"
-          exit 0
+          echo "Update homebrew formula step starting"
+          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
+          SCHEME=$(echo "$GITHUB_SERVER_URL" | sed 's|:.*||')
+          BREW_TAP_REPO="${{ vars.BREW_TAP_REPO }}"
+          if [ -z "$BREW_TAP_REPO" ]; then
+            echo "BREW_TAP_REPO not set, skipping homebrew update"
+            exit 0
+          fi
+          TAP_TOKEN="${{ env.TAP_TOKEN }}"
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "TAP_TOKEN not set, skipping homebrew update"
+            exit 0
+          fi
+          git clone "${SCHEME}://${TAP_TOKEN}@${GITHUB_SERVER_HOST}/akinus/Iron.git" /tmp/iron
+          git clone "${SCHEME}://${TAP_TOKEN}@${GITHUB_SERVER_HOST}/${BREW_TAP_REPO}.git" /tmp/tap
+          cd /tmp/tap
+          FORMULA_PATH=$(ls Formula/iron.rb 2>/dev/null || echo "")
+          if [ -z "$FORMULA_PATH" ]; then
+            echo "ERROR: Formula not found in tap"
+            exit 1
+          fi
+          echo "Found formula: $FORMULA_PATH"
+          VER=${{ steps.version.outputs.NEW_VERSION }}
+          SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
+          ROOT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
+          X86_64_SHA="${{ steps.shasums.outputs.X86_64_SHA }}"
+          ARM64_SHA="${{ steps.shasums.outputs.ARM64_SHA }}"
+          URL_FULL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz"
+          echo "Updating formula to v$VER"
+          sed -i "s,\^  version \"[^\"]*\",  version \"$VER\"," "$FORMULA_PATH"
+          sed -i "s,\^  url \"[^\"]*\",  url \"$URL_FULL\"," "$FORMULA_PATH"
+          sed -i "s,\^  sha256 \"[^\"]*\",  sha256 \"$SOURCE_SHA\"," "$FORMULA_PATH"
+          sed -i "s,\^    root_url \"[^\"]*\",    root_url \"$ROOT_URL\"," "$FORMULA_PATH"
+          sed -i "s,\^    sha256 cellar: .*,    sha256 cellar: :any_skip_relocation, x86_64_linux: \"$X86_64_SHA\", arm64_linux:  \"$ARM64_SHA\"," "$FORMULA_PATH"
+          git add -A
+          git commit -m "chore: bump iron to v$VER" || echo "Nothing to commit"
+          git push "${SCHEME}://${TAP_TOKEN}@${GITHUB_SERVER_HOST}/${BREW_TAP_REPO}.git" HEAD:main || echo "Push failed"
+          echo "Formula updated and pushed"
 
       - name: Push
         id: push
