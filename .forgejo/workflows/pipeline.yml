@@ -357,7 +357,7 @@ jobs:
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
           echo "Update homebrew formula step starting"
-          GITHUB_SERVER_HOST=$(echo "$GITHUB_SERVER_URL" | sed 's|^https://||; s|^http://||')
+          GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
           SCHEME=$(echo "$GITHUB_SERVER_URL" | sed 's|:.*||')
           git clone "${SCHEME}://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" /tmp/tap
           cd /tmp/tap
@@ -368,29 +368,20 @@ jobs:
           fi
           echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
+          sed -i "s/^  version \"[^"]*\"/  version \"$VER\"/" "$FORMULA_PATH"
+          sed -i "s|^  url \"[^\"]*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
           SOURCE_SHA=$(curl -sL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
-          cat > /tmp/update_formula.sh << 'SEDSCRIPT'
-#!/bin/bash
-set -x
-sed -i "s/^  version \"[^\"]*\"/  version \"$VER\"/" "$FORMULA_PATH"
-sed -i "s|^  url \"[^\"]*\"|  url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
-sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
-sed -i "s|^    root_url \"[^\"]*\"|    root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
-sed -i "s|^    sha256 cellar: :any_skip_relocation, x86_64_linux: \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, x86_64_linux: \"$X86_64_SHA\"|" "$FORMULA_PATH"
-sed -i "s|^    sha256 cellar: :any_skip_relocation, arm64_linux:  \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, arm64_linux:  \"$ARM64_SHA\"|" "$FORMULA_PATH"
-set +x
-SEDSCRIPT
-          chmod +x /tmp/update_formula.sh
-          X86_64_SHA="${{ steps.shasums.outputs.X86_64_SHA }}" ARM64_SHA="${{ steps.shasums.outputs.ARM64_SHA }}" bash /tmp/update_formula.sh
-
-
+          sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
+          sed -i "s|^    root_url \"[^\"]*\"|    root_url \"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER\"|" "$FORMULA_PATH"
+          sed -i "s|^    sha256 cellar: :any_skip_relocation, x86_64_linux: \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"|" "$FORMULA_PATH"
+          sed -i "s|^    sha256 cellar: :any_skip_relocation, arm64_linux:  \"[^\"]*\"|    sha256 cellar: :any_skip_relocation, arm64_linux:  \"${{ steps.shasums.outputs.ARM64_SHA }}\"|" "$FORMULA_PATH"
           rm -f /tmp/tap/Formula/iron.rb.bak
           cat "$FORMULA_PATH"
           git config user.email "$BOT_EMAIL"
           git config user.name "$BOT_NAME"
           git add -A
           git commit -m "chore: bump iron to v$VER"
-          git push '${SCHEME}://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git' main
+          git push "${SCHEME}://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" main
           echo "Formula updated and pushed"
 
       - name: Push
