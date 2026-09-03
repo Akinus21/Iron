@@ -373,11 +373,15 @@ jobs:
           ROOT_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER"
           X86_64_SHA="${{ steps.shasums.outputs.X86_64_SHA }}"
           ARM64_SHA="${{ steps.shasums.outputs.ARM64_SHA }}"
-          export VER SOURCE_SHA ROOT_URL X86_64_SHA ARM64_SHA
-          python3 /tmp/iron/scripts/update_formula.py "$FORMULA_PATH"
-          git config user.email "$BOT_EMAIL"
-          git config user.name "$BOT_NAME"
-          git add -A
+          URL_FULL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz"
+          perl -i -pe "
+            s{^  version \"[^^\"]*\"}{  version \"$VER\"};
+            s{^  url \"[^^\"]*\"}{  url \"$URL_FULL\"};
+            s{^  sha256 \"[^^\"]*\"}{  sha256 \"$SOURCE_SHA\"};
+            s{^    root_url \"[^^\"]*\"}{    root_url \"$ROOT_URL\"};
+            s{(sha256 cellar: :any_skip_relocation, x86_64_linux: \")[^^\"]*(\")}{\$1$X86_64_SHA\$2};
+            s{(sha256 cellar: :any_skip_relocation, arm64_linux:  \")[^^\"]*(\")}{\$1$ARM64_SHA\$2};
+          " "$FORMULA_PATH"
           git commit -m "chore: bump iron to v$VER"
           git push "${SCHEME}://${{ env.TAP_TOKEN }}@${GITHUB_SERVER_HOST}/${{ env.BREW_TAP_REPO }}.git" main
           echo "Formula updated and pushed"
