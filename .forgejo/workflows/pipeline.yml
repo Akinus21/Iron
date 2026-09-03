@@ -356,7 +356,10 @@ jobs:
       - name: Update homebrew formula
         if: env.BREW_TAP_ENABLED == 'true'
         run: |
-          echo "Update homebrew formula step starting"
+          set -x
+          echo "=== HOMEREW STEP START ==="
+          echo "BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
+          echo "BREW_TAP_REPO=${{ vars.BREW_TAP_REPO }}"
           echo "DEBUG: step started, BREW_TAP_ENABLED=$BREW_TAP_ENABLED"
           GITHUB_SERVER_HOST="${GITHUB_SERVER_URL#https://}"
           SCHEME=$(echo "$GITHUB_SERVER_URL" | sed 's|:.*||')
