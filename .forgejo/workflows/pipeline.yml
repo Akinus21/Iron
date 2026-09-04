@@ -378,8 +378,8 @@ jobs:
           echo "Found formula: $FORMULA_PATH"
           VER=${{ steps.version.outputs.NEW_VERSION }}
           sed -i "s/^  version \".*\"/  version \"$VER\"/" "$FORMULA_PATH"
-          sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/akinus/Iron/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz\"|" "$FORMULA_PATH"
-          SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/akinus/Iron/releases/download/v$VER/iron-v$VER.x86_64_linux.tar.gz" | shasum -a 256 | cut -d' ' -f1)
+          sed -i "s|^  url \".*\"|  url \"https://forge.akinus21.com/akinus/Iron/releases/download/v$VER/iron-v$VER\"|" "$FORMULA_PATH"
+          SOURCE_SHA=$(curl -sL "https://forge.akinus21.com/akinus/Iron/releases/download/v$VER/iron-v$VER" | shasum -a 256 | cut -d' ' -f1)
           sed -i "s/^  sha256 \"[^\"]*\"/  sha256 \"$SOURCE_SHA\"/" "$FORMULA_PATH"
           sed -i "s|root_url \".*\"|root_url \"https://forge.akinus21.com/akinus/Iron/releases/download/v$VER\"|" "$FORMULA_PATH"
           sed -i "s/x86_64_linux: \"[^\"]*\"/x86_64_linux: \"${{ steps.shasums.outputs.X86_64_SHA }}\"/" "$FORMULA_PATH"
