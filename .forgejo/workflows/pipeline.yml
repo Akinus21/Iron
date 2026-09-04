@@ -310,6 +310,10 @@ jobs:
             -H "Content-Type: application/octet-stream" \
             --data-binary "@/tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz"
 
+          RELEASE_ID=$(curl -s "https://forge.akinus21.com/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
+            -H "Authorization: token $GITHUB_TOKEN" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+          curl -s -X POST "https://forge.akinus21.com/api/v1/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz" \
+            -H "Authorization: token $GITHUB_TOKEN" \
       - name: Build bottle
         # x86_64 only. Unlike a pure-Rust CLI (see anvil's pipeline),
         # cross-compiling a GTK4/libadwaita/WebKitGTK app to arm64
