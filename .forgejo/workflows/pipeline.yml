@@ -6,7 +6,7 @@ on:
 
 env:
   GITHUB_TOKEN:       ${{ github.token }}
-  GITHUB_SERVER_URL:  ${{ 'forge.akinus21.com' }}
+  GITHUB_SERVER_URL:  https://forge.akinus21.com
   GITHUB_REPOSITORY: ${{ github.repository }}
   BOT_NAME:          ${{ vars.BOT_NAME || 'devops-bot' }}
   BOT_EMAIL:         ${{ vars.BOT_EMAIL || 'devops-bot@akinus21.com' }}
@@ -397,7 +397,7 @@ jobs:
         id: push
         run: |
           echo "Push step starting"
-          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@${GITHUB_SERVER_URL#https://}/$GITHUB_REPOSITORY.git"
+          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@forge.akinus21.com/$GITHUB_REPOSITORY.git"
 
           echo "=== Pushing main ===" > /tmp/push.log
           git push origin HEAD:main >> /tmp/push.log 2>&1
