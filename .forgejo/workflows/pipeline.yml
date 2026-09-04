@@ -302,11 +302,13 @@ jobs:
 
       - name: Upload artifact
         run: |
-          echo "=== DEBUG: Uploading source tarball ==="
-          gh release upload "v${{ steps.version.outputs.NEW_VERSION }}" /tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz --repo "$GITHUB_REPOSITORY" || { echo "gh release upload failed with code $?"; ls -la /tmp/iron-v*.tar.gz 2>/dev/null || echo "No tarballs found"; }
-          echo "Upload step complete"
+          echo "Uploading source tarball..."
+          gh release upload "v${{ steps.version.outputs.NEW_VERSION }}" /tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz --repo "$GITHUB_REPOSITORY"
+          echo "Source tarball uploaded"
 
 
+      - name: Build bottle
+        # x86_64 only. Unlike a pure-Rust CLI (see anvil's pipeline),
         # cross-compiling a GTK4/libadwaita/WebKitGTK app to arm64
         # needs a full aarch64 sysroot with those libraries' -dev
         # packages and a matching pkg-config setup — apt's
