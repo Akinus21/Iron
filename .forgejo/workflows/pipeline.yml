@@ -299,15 +299,13 @@ jobs:
             -H "Content-Type: application/json" \
             -d "$PAYLOAD"
 
+
       - name: Upload artifact
         run: |
-          echo "Upload artifact step starting"
-          UPLOAD_URL=$(curl -s "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.NEW_VERSION }}" \
-            -H "Authorization: token $GITHUB_TOKEN" | grep -o '"upload_url":"[^"]*' | cut -d'"' -f4)
-          curl -s -X POST "$UPLOAD_URL?name=iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz" \
-            -H "Authorization: token $GITHUB_TOKEN" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@/tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz"
+          echo "Uploading source tarball..."
+          gh release upload "v${{ steps.version.outputs.NEW_VERSION }}" /tmp/iron-v${{ steps.version.outputs.NEW_VERSION }}.x86_64_linux.tar.gz --repo "$GITHUB_REPOSITORY"
+          echo "Source tarball uploaded"
+
 
       - name: Build bottle
         # x86_64 only. Unlike a pure-Rust CLI (see anvil's pipeline),
