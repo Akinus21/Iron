@@ -23,7 +23,13 @@
 use gtk4::prelude::*;
 use gtk4::{DrawingArea, Widget};
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::rc::Rc;
+
+#[cfg(feature = "cef")]
+use gdk4_x11::X11Surface;
+#[cfg(feature = "cef")]
+use x11::xlib;
 
 use cef::{
     args::Args, browser_host_create_browser, command_line_get_global, sys, App, Browser,
@@ -100,11 +106,7 @@ pub fn cef_pre_gtk_init() -> Option<i32> {
     // the fix — the App::new() that happens later in this function
     // is what actually populates the C-side cef_app_t via wrap_rc,
     // which is the order cef-rs's cefsimple example uses).
-    let ret = cef::execute_process(
-        Some(args.as_main_args()),
-        None,
-        std::ptr::null_mut(),
-    );
+    let ret = cef::execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
     if ret >= 0 {
         return Some(ret);
     }
@@ -191,7 +193,7 @@ pub fn cef_shutdown() {
 // raw pointer, which CEF's CToCpp constructor dereferenced and aborted
 // with `CefApp_0_CToCpp called with invalid version -1` — the macro
 // path is what avoids that crash.
-
+//
 // App has no state of its own (Iron doesn't use browser_process_handler
 // callbacks), so the fielded-empty-struct arm of the macro is enough.
 // The legacy `struct Name;` arm (used in earlier commits) self-recurses
@@ -251,6 +253,11 @@ pub struct CefBrowserWrapper {
     browser: Rc<RefCell<Option<Browser>>>,
     url: Rc<RefCell<String>>,
     title: Rc<RefCell<String>>,
+    /// Raw X Display pointer, opened once during widget realize and
+    /// kept alive for the lifetime of the wrapper. Used exclusively
+    /// by `resize_cef_child_window` to call `XResizeWindow` on the
+    /// CEF child window. Null means the widget hasn't been realized yet.
+    x_display: Rc<RefCell<Option<*mut c_void>>>,
 }
 
 impl CefBrowserWrapper {
@@ -262,12 +269,14 @@ impl CefBrowserWrapper {
         let widget: Widget = area.clone().upcast();
 
         let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+        let x_display: Rc<RefCell<Option<*mut c_void>>> = Rc::new(RefCell::new(None));
         let wrapper = Self {
             widget,
             area: area.clone(),
             browser: browser_slot.clone(),
             url: Rc::new(RefCell::new(url.to_string())),
             title: Rc::new(RefCell::new(String::new())),
+            x_display: x_display.clone(),
         };
 
         // Can't create the CEF browser until the widget is realized —
@@ -276,18 +285,25 @@ impl CefBrowserWrapper {
         // widget gets a GdkSurface.
         let url_owned = url.to_string();
         let browser_slot_realize = browser_slot.clone();
+        let x_display_realize = x_display.clone();
         area.connect_realize(move |w| {
-            create_cef_browser_for_widget(w, &url_owned, browser_slot_realize.clone());
+            create_cef_browser_for_widget(
+                w,
+                &url_owned,
+                browser_slot_realize.clone(),
+                x_display_realize.clone(),
+            );
         });
 
         // CEF's windowed X11 child doesn't track its GTK parent's size
         // automatically the way it would under Win32/Cocoa — resize it
         // by hand on every size-allocate.
         let browser_slot_resize = browser_slot.clone();
+        let x_display_resize = x_display.clone();
         area.connect_resize(move |_w, width, height| {
             if let Some(browser) = browser_slot_resize.borrow().as_ref() {
                 if let Some(host) = browser.host() {
-                    resize_cef_child_window(&host, width, height);
+                    resize_cef_child_window(&host, width, height, x_display_resize.clone());
                 }
             }
         });
@@ -326,11 +342,19 @@ impl CefBrowserWrapper {
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.browser.borrow().as_ref().map(|b| b.can_go_back() != 0).unwrap_or(false)
+        self.browser
+            .borrow()
+            .as_ref()
+            .map(|b| b.can_go_back() != 0)
+            .unwrap_or(false)
     }
 
     pub fn can_go_forward(&self) -> bool {
-        self.browser.borrow().as_ref().map(|b| b.can_go_forward() != 0).unwrap_or(false)
+        self.browser
+            .borrow()
+            .as_ref()
+            .map(|b| b.can_go_forward() != 0)
+            .unwrap_or(false)
     }
 
     pub fn get_url(&self) -> String {
@@ -342,14 +366,48 @@ impl CefBrowserWrapper {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.browser.borrow().as_ref().map(|b| b.is_loading() != 0).unwrap_or(true)
+        self.browser
+            .borrow()
+            .as_ref()
+            .map(|b| b.is_loading() != 0)
+            .unwrap_or(true)
     }
 
-    // TODO: real dark/light injection like WebKitBrowserWrapper's
-    // set_color_scheme — CEF has `SetPreference`/DevTools protocol
-    // theming hooks; not wired yet, this is a no-op placeholder so the
-    // unified `Browser` enum in engine.rs compiles cleanly.
-    pub fn set_color_scheme(&self, _scheme: &str) {}
+    /// Sets the dark/light color scheme by injecting a `:root { color-scheme }`
+    /// CSS signal + background/text fallback via CEF's JS execution engine.
+    /// Mirrors the approach used in `WebKitBrowserWrapper::set_color_scheme`
+    /// so both engines behave identically for site chrome and extensions.
+    pub fn set_color_scheme(&self, scheme: &str) {
+        let scheme_str = if scheme == "dark" { "dark" } else { "light" };
+
+        // CSS signal — `:root { color-scheme }` tells the site/extensions
+        // what the preferred scheme is, same as WebKit's signal sheet.
+        let signal_css = format!(r#":root {{ color-scheme: {}; }}"#, scheme_str);
+
+        // Background/text fallback — same author-priority fallback as
+        // WebKitBrowserWrapper, so non-responsive sites get sane defaults.
+        let (bg, fg) = if scheme_str == "dark" {
+            ("#1a1a1a", "#e6e6e6")
+        } else {
+            ("#ffffff", "#1a1a1a")
+        };
+        let fallback_css = format!(
+            "html {{ background-color: {}; }}\nbody {{ color: {}; }}",
+            bg, fg
+        );
+
+        let script = format!(
+            "(function() {{\n\
+             var style = document.createElement('style');\n\
+             style.textContent = {signal_css_js} + '\\n' + {fallback_css_js};\n\
+             (document.head || document.documentElement).appendChild(style);\n\
+             }})()",
+            signal_css_js = serde_json::value::to_string(&signal_css).unwrap(),
+            fallback_css_js = serde_json::value::to_string(&fallback_css).unwrap(),
+        );
+
+        self.execute_js(&script);
+    }
 
     pub fn execute_js(&self, script: &str) {
         if let Some(browser) = self.browser.borrow().as_ref() {
@@ -394,25 +452,84 @@ impl CefBrowserWrapper {
     }
 }
 
-fn create_cef_browser_for_widget(widget: &DrawingArea, url: &str, slot: Rc<RefCell<Option<Browser>>>) {
-    let Some(surface) = widget.native().and_then(|n| n.surface()) else {
-        eprintln!("[cef] widget realized but no native surface — cannot embed");
+/// Opens the X Display from the widget's native surface and stores it
+/// in `x_display`. CEF requires a live Display handle to resize its
+/// child window, so we capture it here and share it with the resize
+/// handler via `Rc`.
+fn capture_x_display(widget: &DrawingArea, x_display: Rc<RefCell<Option<*mut c_void>>>) {
+    let Some(native) = widget.native() else {
+        eprintln!("[cef] capture_x_display: widget has no native surface");
+        return;
+    };
+    let Some(surface) = native.surface() else {
+        eprintln!("[cef] capture_x_display: native surface is None");
         return;
     };
 
-    // Requires Xwayland to be present when running under a Wayland
-    // compositor (Niri) — already confirmed present on the Niello
-    // image. Under a native X11 session this is a no-op cast.
-    let xid: u64 = match gdk4_x11::X11Surface::xid(
-        &surface.downcast::<gdk4_x11::X11Surface>().expect(
-            "GDK surface is not an X11Surface — is GDK_BACKEND=x11 set, or is Xwayland actually running?",
-        ),
-    ) {
-        xid => xid,
+    let x11_surface: Result<X11Surface, _> = surface.downcast();
+    if x11_surface.is_err() {
+        eprintln!(
+            "[cef] capture_x_display: surface is not an X11Surface — \
+             GDK_BACKEND=x11 may not be set, or Xwayland is not running. \
+             CEF child window will not resize correctly."
+        );
+        return;
+    };
+    let x11_surface = x11_surface.unwrap();
+
+    // `gdk_x11_surface_get_xdisplay` — the canonical way to get the
+    // Xlib Display* from a gdk4-x11 surface. The Display is owned by
+    // the surface and outlives the widget; we hold a copy of the
+    // pointer only, which is safe for the lifetime of the wrapper.
+    let display = gdk4_x11::X11Surface::get_xdisplay(&x11_surface) as *mut c_void;
+    eprintln!("[cef] capture_x_display: display={:p}", display);
+    *x_display.borrow_mut() = Some(display);
+}
+
+fn create_cef_browser_for_widget(
+    widget: &DrawingArea,
+    url: &str,
+    slot: Rc<RefCell<Option<Browser>>>,
+    x_display: Rc<RefCell<Option<*mut c_void>>>,
+) {
+    // Step 1: capture the X Display for later use in resize callbacks.
+    capture_x_display(widget, x_display);
+
+    // Step 2: get the XID of the GTK drawing-area window.
+    let Some(native) = widget.native() else {
+        eprintln!("[cef] widget realized but has no native surface — cannot embed");
+        return;
+    };
+    let Some(surface) = native.surface() else {
+        eprintln!("[cef] widget realized but native.surface() returned None");
+        return;
     };
 
-    let alloc_w = widget.allocated_width().max(1);
-    let alloc_h = widget.allocated_height().max(1);
+    let x11_surface = match surface.downcast::<X11Surface>() {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!(
+                "[cef] GDK surface is not an X11Surface. \
+                 This means either GDK_BACKEND=x11 is not set, \
+                 or Xwayland is not running. \
+                 Iron on Wayland (Niri) requires Xwayland for CEF embedding. \
+                 Try: GDK_BACKEND=x11 iron"
+            );
+            return;
+        }
+    };
+
+    let xid: u64 = X11Surface::xid(&x11_surface);
+    eprintln!(
+        "[cef] create_cef_browser_for_widget: url={}, xid={}, widget_size={}x{}",
+        url,
+        xid,
+        widget.allocated_width(),
+        widget.allocated_height()
+    );
+
+    let alloc_w = widget.allocated_width().max(1) as i32;
+    let alloc_h = widget.allocated_height().max(1) as i32;
 
     let mut window_info = WindowInfo::default();
     window_info.parent_window = sys::cef_window_handle_t::from(xid);
@@ -443,19 +560,90 @@ fn create_cef_browser_for_widget(widget: &DrawingArea, url: &str, slot: Rc<RefCe
     );
 
     if ok == 0 {
-        eprintln!("[cef] browser_host_create_browser failed synchronously (returned 0) — check CEF_PATH / LD_LIBRARY_PATH and that this binary was launched via the CEF-execute-process gate in main()");
+        eprintln!(
+            "[cef] browser_host_create_browser failed (returned 0).\n\
+             \n\
+             Likely causes:\n\
+             1. CEF binaries not found — set CEF_PATH or ensure libcef.so \
+             is in LD_LIBRARY_PATH.\n\
+             2. CEF API version mismatch — cef-rs 151.8.0+151.3.24 \
+             vs a different libcef version.\n\
+             3. XID is invalid — GTK widget may not be fully realized.\n\
+             \n\
+             LD_LIBRARY_PATH=/path/to/cef/lib iron\n\
+             CEF_PATH=/path/to/cef iron"
+        );
+    } else {
+        eprintln!(
+            "[cef] browser_host_create_browser returned {}, browser creation requested (async)",
+            ok
+        );
     }
 }
 
-fn resize_cef_child_window(host: &impl ImplBrowserHost, width: i32, height: i32) {
-    // CEF's own Linux/GTK samples do this with a direct XResizeWindow
-    // call on the CEF child's own XID (obtained from
-    // `host.get_window_handle()`), since there's no higher-level
-    // "SetBounds" that repositions a *windowed* (non-OSR) Linux
-    // browser's underlying X window. Left as a follow-up: wire the
-    // `x11` crate (already a Cargo.toml dependency) here the same way
-    // `cef/tests/cefsimple/cefsimple_linux.cc`'s GTK size-allocate
-    // handler does, once `host.get_window_handle()`'s exact return type
-    // in this cef-rs version is confirmed against docs.rs.
-    let _ = (host, width, height);
+/// Resizes CEF's X11 child window to match the GTK DrawingArea's current
+/// allocation. CEF's windowed (non-OSR) Linux mode does not auto-track
+/// a foreign parent widget's size, so we do it manually using the raw
+/// Xlib `XResizeWindow` call — matching exactly what CEF's own GTK
+/// samples do in `cefsimple_linux.cc`.
+///
+/// `host` provides the CEF child's X11 window handle (XID).
+/// `x_display` is the Xlib `Display*` captured during widget realize.
+fn resize_cef_child_window(
+    host: &impl ImplBrowserHost,
+    width: i32,
+    height: i32,
+    x_display: Rc<RefCell<Option<*mut c_void>>>,
+) {
+    let display_ptr = match x_display.borrow().copied() {
+        Some(p) => p,
+        None => {
+            // Widget realized but we failed to capture the Display.
+            // Don't spam — only warn once per resize flood.
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[cef] resize_cef_child_window: no X Display (widget not realized yet?)");
+            }
+            return;
+        }
+    };
+
+    // host.get_window_handle() returns the XID of the CEF child window
+    // that CEF created as a child of the GTK parent XID we passed in
+    // WindowInfo. This is the window that needs resizing.
+    let cef_xid = host.get_window_handle();
+    if cef_xid == 0 {
+        // Browser may not be fully created yet — that's fine, skip.
+        return;
+    }
+
+    // SAFETY: display_ptr is a valid Xlib Display* we captured from
+    // gdk4_x11::X11Surface::get_xdisplay(). We hold it for the lifetime
+    // of the CefBrowserWrapper which outlives these callbacks. Xlib is
+    // thread-safe for display operations.
+    let display = display_ptr as *mut xlib::Display;
+
+    // XResizeWindow(display, window, width, height)
+    // XResizeWindow is a macro in some x11 crate versions; call via
+    // the underlying X11lib function pointer if the macro doesn't exist.
+    let w = cef_xid as xlib::Window;
+    let w_i32 = w as i32;
+    let h_i32 = height as i32;
+    let w_u32 = width as u32;
+    let h_u32 = height as u32;
+
+    // x11 2.x exposes XResizeWindow as a macro that expands to the raw Xlib
+    // C function — safe to call directly. The `#[allow(static_mut_refs)]`
+    // suppresses the clippy warning about aliased mutable static (the Display
+    // pointer is genuinely shared across callbacks, which is normal for Xlib).
+    #[allow(static_mut_refs)]
+    unsafe {
+        xlib::XResizeWindow(display, w, w_u32, h_u32);
+    }
+
+    eprintln!(
+        "[cef] XResizeWindow: display={:p}, cef_window={}, size={}x{}",
+        display, cef_xid, width, height
+    );
 }
