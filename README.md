@@ -70,6 +70,27 @@ brew install Akinus21/homebrew-tap/iron
 - [ ] Private browsing / incognito mode
 - [ ] Flatpak packaging
 
+## Chromium fallback for sites WebKit can't handle
+
+Some sites simply don't work in WebKit. Domains listed in
+`~/.config/iron/cef_domains.toml` (default: `claude.ai`) are Iron's
+Chromium-engine list, managed from the command palette:
+
+- `:chromium-add DOMAIN` / `:chromium-del DOMAIN` / `:chromium-list`
+- `:open-chromium [URL]` — open a URL (or the current page) in Chromium now
+
+What happens for a listed domain depends on the build. A build with
+`--features cef` renders the page in-process with the CEF engine.
+Release builds (CI/Homebrew) are built without CEF, so instead the
+URL is handed off to an external Chromium-family browser (Chromium,
+Chrome, Brave, or Edge — whichever is on PATH) and Iron stays on the
+current page. The handoff applies everywhere: opening a window,
+`:open`, `:search`, and in-page navigation (link clicks, form posts,
+redirects) are all intercepted.
+
+The older `:compat-add` list is separate: those domains are punted
+to the system default browser via `xdg-open`.
+
 ## Theming
 
 Iron targets [Noctalia](https://github.com/Akinus21/noctalia), BlueAK's GTK4/adwaita theme system. All UI widgets use standard GTK4 widget classes and adwaita CSS conventions so Noctalia's color scheme cascades automatically. **No hardcoded hex values anywhere.**

@@ -425,6 +425,65 @@ impl WebKitBrowserWrapper {
         });
     }
 
+    /// Registers a navigation guard consulted for every main-frame
+    /// navigation policy decision (link clicks, form submissions, JS
+    /// navigations, redirects, and `load_uri` calls). The guard
+    /// returns true when it has taken over the URL (e.g. handed it to
+    /// an external Chromium — see chromium.rs); the navigation is
+    /// then cancelled in WebKit and Iron stays on the current page.
+    /// Returning false lets the navigation proceed normally.
+    ///
+    /// This is what makes the Chromium domain list work for
+    /// navigations that happen *inside* an existing window — engine
+    /// selection in `Browser::open` only ever ran at window creation.
+    pub fn setup_navigation_guard<F: Fn(&str) -> bool + 'static>(&self, guard: F) {
+        use webkit6::prelude::{PolicyDecisionExt, WebViewExt};
+        self.web_view.connect_decide_policy(move |_wv, decision, decision_type| {
+            if decision_type != webkit6::PolicyDecisionType::NavigationAction {
+                return false;
+            }
+            let Some(nav_decision) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() else {
+                return false;
+            };
+            let Some(action) = nav_decision.navigation_action() else {
+                return false;
+            };
+            let Some(request) = action.request() else {
+                return false;
+            };
+            let Some(uri) = request.uri() else {
+                return false;
+            };
+            if guard(uri.as_str()) {
+                decision.ignore();
+                return true;
+            }
+            false
+        });
+    }
+
+    /// Registers the JS→Rust bridge used by hints.rs to learn when
+    /// the page-side hint code finished on its own (it auto-clicks
+    /// and deactivates when filtering narrows to a single hint).
+    /// Without this, Rust kept believing hint mode was active after
+    /// the hints were already gone and swallowed the user's typing.
+    /// Mirrors the `setup_input_mode_bridge` pattern above.
+    pub fn setup_hint_bridge<F: Fn() + 'static>(&self, on_done: F) {
+        if let Some(ucm) = self.web_view.user_content_manager() {
+            ucm.register_script_message_handler("iron_hints", None);
+
+            use glib::object::ObjectExt;
+            ucm.connect_local(
+                "script-message-received::iron_hints",
+                false,
+                move |_values| {
+                    on_done();
+                    None
+                },
+            );
+        }
+    }
+
     /// Handles WebKit's `create` signal, which fires when a page
     /// tries to open a new window/tab (`target="_blank"`, JS
     /// `window.open()`, etc). Without handling this at all, WebKit

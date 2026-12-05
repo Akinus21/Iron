@@ -226,6 +226,29 @@ impl Browser {
         }
     }
 
+    /// See `WebKitBrowserWrapper::setup_navigation_guard`. No Cef
+    /// equivalent: a Cef-backed tab only exists in a build that has
+    /// the in-process engine, where listed domains never need the
+    /// external handoff the guard exists to perform.
+    pub fn setup_navigation_guard<F: Fn(&str) -> bool + 'static>(&self, guard: F) {
+        match self {
+            Browser::WebKit(w) => w.setup_navigation_guard(guard),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    /// See `WebKitBrowserWrapper::setup_hint_bridge`. Hints are
+    /// WebKit-only today (see the feature-parity note at the top of
+    /// this file), so there is nothing to wire on the Cef side.
+    pub fn setup_hint_bridge<F: Fn() + 'static>(&self, on_done: F) {
+        match self {
+            Browser::WebKit(w) => w.setup_hint_bridge(on_done),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
     pub fn apply_recolor(&self, script: &str) {
         match self {
             Browser::WebKit(w) => w.apply_recolor(script),
