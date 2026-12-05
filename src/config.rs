@@ -85,6 +85,19 @@ impl Config {
                     return config;
                 }
             }
+            // The file exists but couldn't be read/parsed. The old
+            // code fell through to write_default() here, silently
+            // overwriting the user's config (every keybinding and
+            // setting) with factory defaults because of one typo.
+            // Preserve the original as config.toml.bak so the user
+            // can recover it, and only then write a fresh default.
+            let backup_path = config_path.with_extension("toml.bak");
+            eprintln!(
+                "[config] {} is not valid Iron config TOML — backing it up to {} and starting from defaults",
+                config_path.display(),
+                backup_path.display()
+            );
+            let _ = std::fs::copy(&config_path, &backup_path);
         }
 
         Self::write_default(&config_path);
@@ -138,21 +151,32 @@ impl Config {
     pub fn get_binding_by_keyval(&self, keyval: gtk4::gdk::Key, modifier: &gtk4::gdk::ModifierType) -> Option<&KeyBinding> {
         let key_name = Self::keyval_to_string(keyval);
 
+        // Modifier matching is EXACT, over the four modifiers Iron
+        // bindings can name. This used to be subset matching ("every
+        // modifier the binding lists is held"), which made bindings
+        // fire in situations the user never bound: a no-modifier
+        // binding (e.g. plain `slash` → find) also fired on Ctrl+/,
+        // and Ctrl+F also matched Ctrl+Shift+F. The event state is
+        // masked down to the same four modifiers first, so lock-key
+        // state GDK reports alongside (Caps Lock, NumLock) can't
+        // pollute the comparison either way.
+        const RELEVANT: gtk4::gdk::ModifierType = gtk4::gdk::ModifierType::SHIFT_MASK
+            .union(gtk4::gdk::ModifierType::CONTROL_MASK)
+            .union(gtk4::gdk::ModifierType::ALT_MASK)
+            .union(gtk4::gdk::ModifierType::META_MASK);
+        let event_mods = *modifier & RELEVANT;
+
         for binding in &self.normal.bindings {
             if binding.key.to_lowercase() != key_name.to_lowercase() {
                 continue;
             }
 
-            let mut all_present = true;
+            let mut binding_mods = gtk4::gdk::ModifierType::empty();
             for mod_str in &binding.modifier {
-                let flag = Self::modifier_flag(mod_str);
-                if !modifier.contains(flag) {
-                    all_present = false;
-                    break;
-                }
+                binding_mods |= Self::modifier_flag(mod_str);
             }
 
-            if all_present {
+            if binding_mods == event_mods {
                 return Some(binding);
             }
         }
@@ -421,6 +445,47 @@ mod tests {
 
         let binding = config.get_binding_by_keyval(key, &modifier);
         assert!(binding.is_none());
+    }
+
+    #[test]
+    fn config_get_binding_plain_binding_does_not_fire_with_modifier_held() {
+        use gtk4::gdk;
+
+        let mut config = Config::default();
+        config.normal.bindings.push(KeyBinding {
+            key: "slash".to_string(),
+            modifier: vec![],
+            action: "find".to_string(),
+        });
+
+        // Ctrl+/ must NOT trigger the plain slash binding — subset
+        // matching used to fire it, which is exactly the kind of
+        // "the browser did something I didn't ask for" unreliability
+        // exact matching exists to prevent.
+        let key = gdk::Key::slash;
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+        assert!(config.get_binding_by_keyval(key, &modifier).is_none());
+
+        // And the plain press still matches.
+        let no_mods = gdk::ModifierType::empty();
+        let binding = config.get_binding_by_keyval(key, &no_mods);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "find");
+    }
+
+    #[test]
+    fn config_get_binding_ignores_lock_key_state() {
+        use gtk4::gdk;
+
+        let config = Config::default();
+        // Ctrl+F with Caps Lock on: GDK adds LOCK_MASK to the state.
+        // The binding must still match — lock state is not a modifier
+        // Iron bindings can name.
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
+        let modifier = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::LOCK_MASK;
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "hint");
     }
 
     // --- KeyBinding tests ---

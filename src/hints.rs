@@ -76,6 +76,18 @@ const HINT_JS_MODULE: &str = r#"
     __iron_hints_update_selection();
   };
 
+  // Tell Rust the hint session ended on the JS side (a click went
+  // through). Without this, HintManager.active stayed true after an
+  // auto-click and the window key handler kept routing keystrokes
+  // into a hint mode whose hints no longer existed — the typing just
+  // vanished. Guarded like the input-mode bridge: harmless when the
+  // handler isn't registered.
+  window.__iron_hints_notify_done = function() {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_hints) {
+      window.webkit.messageHandlers.iron_hints.postMessage('done');
+    }
+  };
+
   window.__iron_hints_filter = function(prefix) {
     let visible = 0;
     let last = null;
@@ -96,6 +108,7 @@ const HINT_JS_MODULE: &str = r#"
     if (visible === 1 && last) {
       last.el.click();
       window.__iron_hints_deactivate();
+      window.__iron_hints_notify_done();
     }
   };
 
@@ -127,15 +140,16 @@ const HINT_JS_MODULE: &str = r#"
   window.__iron_hints_commit = function() {
     // 1. Exact label match (commit typed prefix as exact label)
     const exact_match = _hints.filter(function(h) { return h.visible && h.label === window.__iron_hints_typed; })[0];
-    if (exact_match) { exact_match.el.click(); window.__iron_hints_deactivate(); return; }
+    if (exact_match) { exact_match.el.click(); window.__iron_hints_deactivate(); window.__iron_hints_notify_done(); return; }
     // 2. Currently selected hint
     const selected = _hints.filter(function(h) { return h.visible && h.selected; })[0];
-    if (selected) { selected.el.click(); window.__iron_hints_deactivate(); return; }
+    if (selected) { selected.el.click(); window.__iron_hints_deactivate(); window.__iron_hints_notify_done(); return; }
     // 3. Last remaining visible hint
     const vis = _hints.filter(function(h) { return h.visible; });
-    if (vis.length === 1) { vis[0].el.click(); window.__iron_hints_deactivate(); return; }
+    if (vis.length === 1) { vis[0].el.click(); window.__iron_hints_deactivate(); window.__iron_hints_notify_done(); return; }
     // Nothing to commit — just clear the overlays so the user isn't trapped
     window.__iron_hints_deactivate();
+    window.__iron_hints_notify_done();
   };
 
   window.__iron_hints_update_selection = function() {
@@ -166,6 +180,13 @@ const HINT_JS_MODULE: &str = r#"
 })();
 "#;
 
+/// Characters hint labels are built from — must match `CHARS` in
+/// HINT_JS_MODULE above. Keys outside this set can never match a
+/// label; feeding them to the filter used to poison the typed prefix
+/// (filtering the hint set to zero with no way forward but
+/// Backspace), so they are ignored instead.
+pub const HINT_CHARS: &str = "asdfjklghqwer";
+
 pub struct HintManager {
     pub active: bool,
     typed: String,
@@ -191,12 +212,33 @@ impl HintManager {
     }
 
     /// Append `c` to the typed prefix and filter visible hints.
-    /// Auto-clicks + deactivates if only one hint matches.
+    /// Auto-clicks + deactivates if only one hint matches (the JS
+    /// side reports that back via the hint bridge — see
+    /// `note_js_finished`).
+    ///
+    /// Characters that can't appear in a hint label are ignored
+    /// entirely rather than appended: they used to filter every hint
+    /// out of existence and leave the mode stuck active.
     pub fn handle_key(&mut self, c: char, browser: &Browser) {
+        let c = c.to_ascii_lowercase();
+        if !HINT_CHARS.contains(c) {
+            return;
+        }
         self.typed.push(c);
         browser.execute_js(
             &format!("window.__iron_hints_typed = '{}'; __iron_hints_filter('{}');", self.typed, self.typed),
         );
+    }
+
+    /// Called when the page-side hint code reports it finished on
+    /// its own (auto-click on a single remaining hint, or a commit
+    /// click). Clears Rust-side state WITHOUT running any JS — the
+    /// JS side has already torn its overlays down; this is the sync
+    /// that used to be missing, after which the key handler kept
+    /// swallowing keystrokes into a dead hint mode.
+    pub fn note_js_finished(&mut self) {
+        self.active = false;
+        self.typed.clear();
     }
 
     /// Pop the last typed character and re-filter.
@@ -224,7 +266,10 @@ impl HintManager {
     /// Commit the current selection (click it), or click the single visible hint.
     pub fn commit(&mut self, browser: &Browser) {
         self.active = false;
-        browser.execute_js("__iron_hints_commit();");
+        // Guarded: after a navigation the injected module is gone,
+        // and calling an undefined function would just log a JS error
+        // on every mode reset.
+        browser.execute_js("if (window.__iron_hints_commit) window.__iron_hints_commit();");
         self.typed.clear();
     }
 
@@ -232,6 +277,6 @@ impl HintManager {
     pub fn deactivate(&mut self, browser: &Browser) {
         self.active = false;
         self.typed.clear();
-        browser.execute_js("__iron_hints_deactivate();");
+        browser.execute_js("if (window.__iron_hints_deactivate) window.__iron_hints_deactivate();");
     }
 }

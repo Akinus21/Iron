@@ -130,12 +130,25 @@ impl InputMode {
     const candidates = document.querySelectorAll(
         'input, textarea, select, [contenteditable="true"], [contenteditable=""]'
     );
+    let focused = false;
     for (const el of candidates) {
         if (el.disabled || el.readOnly) continue;
         if (!isEditable(el)) continue;
         if (!isVisible(el)) continue;
         el.focus();
+        focused = true;
         break;
+    }
+    if (!focused) {
+        // No eligible field on this page. Rust entered insert mode
+        // optimistically when it ran this script; without this
+        // report-back the user would be trapped in insert mode
+        // (badge showing, Iron's bindings dead, keystrokes going
+        // nowhere) until they thought to press Escape. Cancel the
+        // mode instead — Ctrl+i on a field-less page is a no-op.
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_input_mode) {
+            window.webkit.messageHandlers.iron_input_mode.postMessage('exit');
+        }
     }
 })();
 "#;
@@ -171,7 +184,15 @@ impl InputMode {
     )).filter(function(el) {
         return !el.disabled && !el.readOnly && isEditable(el) && isVisible(el);
     });
-    if (candidates.length === 0) return;
+    if (candidates.length === 0) {
+        // The fields this keypress was cycling through are gone
+        // (page changed under us) — leave insert mode rather than
+        // leaving the user in a mode with nothing to type into.
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_input_mode) {
+            window.webkit.messageHandlers.iron_input_mode.postMessage('exit');
+        }
+        return;
+    }
     const current = document.activeElement;
     const idx = candidates.indexOf(current);
     const next = candidates[(idx + 1) % candidates.length];
@@ -204,22 +225,40 @@ impl InputMode {
         return false;
     }
 
+    function post(msg) {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_input_mode) {
+            window.webkit.messageHandlers.iron_input_mode.postMessage(msg);
+        }
+    }
+
     document.addEventListener('focusin', function(e) {
         if (!e.isTrusted) return;
         if (isEditable(e.target)) {
-            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_input_mode) {
-                window.webkit.messageHandlers.iron_input_mode.postMessage('enter');
-            }
+            post('enter');
         }
     }, true);
 
     document.addEventListener('focusout', function(e) {
         if (!e.isTrusted) return;
-        if (isEditable(e.target)) {
-            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iron_input_mode) {
-                window.webkit.messageHandlers.iron_input_mode.postMessage('exit');
+        if (!isEditable(e.target)) return;
+        // Focus moving directly to another editable element (the
+        // user clicked the next field, or the page auto-advances
+        // focus, e.g. segmented OTP inputs) is NOT an exit — the
+        // matching focusin will post 'enter' anyway, and posting
+        // 'exit' first used to flip Rust to normal mode for the gap
+        // between the two messages, eating or mis-routing any
+        // keystroke that landed in between.
+        if (e.relatedTarget && isEditable(e.relatedTarget)) return;
+        // Otherwise defer the decision one tick and look at where
+        // focus actually settled: some pages move focus with a
+        // script in the same turn (relatedTarget null at focusout
+        // time, editable element focused by the time we check).
+        // Only report a real exit when nothing editable holds focus.
+        setTimeout(function() {
+            if (!isEditable(document.activeElement)) {
+                post('exit');
             }
-        }
+        }, 0);
     }, true);
 })();
 "#;
