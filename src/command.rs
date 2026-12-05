@@ -26,6 +26,10 @@ pub enum Command {
     CompatDel(String),
     CompatList,
     OpenExternal(String),
+    ChromiumAdd(String),
+    ChromiumDel(String),
+    ChromiumList,
+    OpenChromium(Option<String>),
 }
 
 /// Commands that accept a URL as their first argument.
@@ -42,8 +46,16 @@ pub struct CommandInput {
 
 impl CommandInput {
     pub fn new(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        // The palette is opened with `:` and the commands are
+        // documented vim-style (`:settings`, `:open …`), so users
+        // reflexively type the leading colon into the entry too.
+        // Without stripping it, `:settings` never matched any command
+        // and the palette just closed with no feedback. Strip one
+        // leading colon so both forms work.
+        let stripped = trimmed.strip_prefix(':').unwrap_or(trimmed);
         CommandInput {
-            raw: raw.trim().to_string(),
+            raw: stripped.trim().to_string(),
         }
     }
 
@@ -131,6 +143,33 @@ impl CommandInput {
                     None
                 } else {
                     Some(Command::OpenExternal(rest.to_string()))
+                }
+            }
+            "chromium-add" | "cha" => {
+                if rest.is_empty() {
+                    None
+                } else {
+                    Some(Command::ChromiumAdd(rest.to_string()))
+                }
+            }
+            "chromium-del" | "chd" => {
+                if rest.is_empty() {
+                    None
+                } else {
+                    Some(Command::ChromiumDel(rest.to_string()))
+                }
+            }
+            "chromium-list" | "chl" => Some(Command::ChromiumList),
+            "open-chromium" | "oc" => {
+                if rest.is_empty() {
+                    Some(Command::OpenChromium(None))
+                } else {
+                    let url = if rest.starts_with("http") {
+                        rest.to_string()
+                    } else {
+                        format!("https://{}", rest)
+                    };
+                    Some(Command::OpenChromium(Some(url)))
                 }
             }
             _ => None,
@@ -316,6 +355,56 @@ mod tests {
         let input = CommandInput::new("compat-del example.com");
         let cmd = input.parse();
         assert!(matches!(cmd, Some(Command::CompatDel(domain)) if domain == "example.com"));
+    }
+
+    // --- parse: chromium commands ---
+
+    #[test]
+    fn parse_chromium_add_command() {
+        let input = CommandInput::new("chromium-add example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::ChromiumAdd(domain)) if domain == "example.com"));
+    }
+
+    #[test]
+    fn parse_chromium_del_command() {
+        let input = CommandInput::new("chromium-del example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::ChromiumDel(domain)) if domain == "example.com"));
+    }
+
+    #[test]
+    fn parse_chromium_list_command() {
+        let input = CommandInput::new("chromium-list");
+        assert!(matches!(input.parse(), Some(Command::ChromiumList)));
+    }
+
+    #[test]
+    fn parse_open_chromium_without_url_means_current_page() {
+        let input = CommandInput::new("open-chromium");
+        assert!(matches!(input.parse(), Some(Command::OpenChromium(None))));
+    }
+
+    #[test]
+    fn parse_open_chromium_with_url() {
+        let input = CommandInput::new("open-chromium example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::OpenChromium(Some(url))) if url == "https://example.com"));
+    }
+
+    // --- parse: leading colon (documented vim-style form) ---
+
+    #[test]
+    fn parse_strips_leading_colon() {
+        let input = CommandInput::new(":settings");
+        assert!(matches!(input.parse(), Some(Command::Settings)));
+    }
+
+    #[test]
+    fn parse_strips_leading_colon_with_args() {
+        let input = CommandInput::new(":open https://example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
     }
 
     // --- parse: edge cases ---
