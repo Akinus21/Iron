@@ -156,9 +156,9 @@ jobs:
 
           export IRON_VERSION="${NEW_TAG#v}"
 
-          # Both GitHub taps carry the formula: homebrew-tap (branch master)
-          # and homebrew-akinus21-forge (branch main).
-          for spec in "Akinus21/homebrew-tap master" "Akinus21/homebrew-akinus21-forge main"; do
+          # One tap: homebrew-tap (branch master). The old
+          # homebrew-akinus21-forge tap was retired on 2026-12-05.
+          for spec in "Akinus21/homebrew-tap master"; do
             set -- $spec
             TAP_REPO="$1"
             TAP_BRANCH="$2"
