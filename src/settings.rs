@@ -12,10 +12,17 @@ const PROTECTED_ACTIONS: [&str; 2] = ["hint", "command"];
 /// Build and attach a full-window settings overlay to the given `Overlay`.
 /// Returns a `GtkBox` representing the overlay widget so the caller can
 /// track it and remove it later.
+///
+/// `browser` is the WebKit wrapper when the current tab has one — it is
+/// only used to live-apply color-scheme changes. It is deliberately an
+/// `Option`: settings used to be gated on having a WebKit tab at all,
+/// so on a CEF-backed tab `:settings` silently showed nothing (one
+/// eprintln, no UI). With `None`, the overlay still opens and saves;
+/// the color scheme then takes effect on the next window.
 pub fn show_settings_overlay(
     overlay: &gtk4::Overlay,
     config: Rc<RefCell<Config>>,
-    browser: &crate::webkit_browser::WebKitBrowserWrapper,
+    browser: Option<&crate::webkit_browser::WebKitBrowserWrapper>,
 ) -> GtkBox {
     let full = GtkBox::new(Orientation::Vertical, 0);
     full.add_css_class("command-overlay");
@@ -125,7 +132,7 @@ pub fn show_settings_overlay(
     color_scheme_combo.set_selected(initial_idx);
     
     let config_color = config.clone();
-    let browser_color = browser.clone();
+    let browser_color = browser.cloned();
     color_scheme_combo.connect_selected_item_notify(move |combo| {
         let mode = match combo.selected() {
             1 => crate::config::ColorSchemeMode::Light,
@@ -137,15 +144,18 @@ pub fn show_settings_overlay(
             cfg.color_scheme_mode = mode.clone();
             let _ = cfg.save();
         }
-        // Apply immediately to the current browser
-        let scheme = match mode {
-            crate::config::ColorSchemeMode::MatchSystem => {
-                if crate::noctalia::is_dark_preferred() { "dark" } else { "light" }
-            }
-            crate::config::ColorSchemeMode::Dark => "dark",
-            crate::config::ColorSchemeMode::Light => "light",
-        };
-        browser_color.set_color_scheme(scheme);
+        // Apply immediately to the current browser, when this tab
+        // has a WebKit view to apply it to.
+        if let Some(browser) = &browser_color {
+            let scheme = match mode {
+                crate::config::ColorSchemeMode::MatchSystem => {
+                    if crate::noctalia::is_dark_preferred() { "dark" } else { "light" }
+                }
+                crate::config::ColorSchemeMode::Dark => "dark",
+                crate::config::ColorSchemeMode::Light => "light",
+            };
+            browser.set_color_scheme(scheme);
+        }
     });
     
     color_scheme_row.append(&color_scheme_combo);

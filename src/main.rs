@@ -2,6 +2,7 @@
 pub mod cac;
 #[cfg(feature = "cef")]
 pub mod cef_browser;
+pub mod chromium;
 pub mod command;
 pub mod compat;
 pub mod config;
@@ -109,7 +110,7 @@ fn main() {
     cef_browser::cef_shutdown();
 }
 
-const ALL_COMMANDS: [(&str, &str); 22] = [
+const ALL_COMMANDS: [(&str, &str); 26] = [
     ("duplicate", "Duplicate current window"),
     ("copy-address", "Copy current page URL"),
     ("downloads", "Show recent downloads"),
@@ -132,7 +133,34 @@ const ALL_COMMANDS: [(&str, &str); 22] = [
     ("compat-del", "Remove domain from compat list"),
     ("compat-list", "Show all compat domains"),
     ("open-external", "Open URL in system browser now"),
+    ("chromium-add", "Add domain to Chromium-engine list"),
+    ("chromium-del", "Remove domain from Chromium-engine list"),
+    ("chromium-list", "Show all Chromium-engine domains"),
+    ("open-chromium", "Open URL (or current page) in Chromium now"),
 ];
+
+/// Opens the settings overlay and records it in `settings_overlay`
+/// so the window-level Escape handler can close it and return focus
+/// to the page. Shared by the `:settings` command and the `settings`
+/// keybinding action — the keybinding path did not exist before (the
+/// dispatch match had no "settings" arm and fell through to the
+/// page), so a binding with that action silently did nothing.
+/// Re-invoking while settings is already open just refocuses it
+/// instead of stacking a second overlay.
+fn open_settings(
+    overlay: &Overlay,
+    cfg: Rc<RefCell<Config>>,
+    browser: &crate::engine::Browser,
+    settings_overlay: &Rc<RefCell<Option<GtkBox>>>,
+) {
+    if let Some(existing) = settings_overlay.borrow().as_ref() {
+        existing.grab_focus();
+        return;
+    }
+    let settings_box = settings::show_settings_overlay(overlay, cfg, browser.as_webkit());
+    *settings_overlay.borrow_mut() = Some(settings_box.clone());
+    settings_box.grab_focus();
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum OverlaySection { Command, History }
@@ -181,21 +209,44 @@ fn build_window(
     // Create download_mgr BEFORE browser so we can attach it to the session.
     let download_mgr: Rc<RefCell<DownloadManager>> = Rc::new(RefCell::new(DownloadManager::new()));
 
-    let cef_domains = crate::engine_domains::CefDomainList::load();
-    let browser = crate::engine::Browser::open(
-        &url,
-        Some(&network_session),
-        Some(&effective_scheme),
-        &cef_domains,
-    ).unwrap_or_else(|e| {
-        eprintln!("Failed to create browser (engine={}): {}", if cef_domains.matches(&url) { "cef" } else { "webkit" }, e);
+    let cef_domains_mgr: Rc<RefCell<crate::engine_domains::CefDomainList>> =
+        Rc::new(RefCell::new(crate::engine_domains::CefDomainList::load()));
+
+    // Chromium handoff at window creation: in a build without the
+    // CEF engine (every CI/Homebrew release — the feature is opt-in
+    // and CI builds without it), a listed URL used to fall through
+    // to WebKit silently, which is why "chromium mode" appeared to
+    // do nothing at all. Hand it to an external Chromium-family
+    // browser instead and open this window on about:blank; in-page
+    // navigations to listed domains are intercepted separately by
+    // the navigation guard below.
+    let url = if crate::chromium::needs_handoff(&url, &cef_domains_mgr.borrow()) {
+        crate::chromium::open_external_chromium(&url);
+        "about:blank".to_string()
+    } else {
+        url
+    };
+
+    // The borrow of cef_domains_mgr is scoped to this block:
+    // cef_domains_mgr itself is cloned into the key/command closures
+    // further below, which a longer-lived Ref would forbid.
+    let browser = {
+        let cef_domains = cef_domains_mgr.borrow();
         crate::engine::Browser::open(
-            "about:blank",
+            &url,
             Some(&network_session),
             Some(&effective_scheme),
-            &crate::engine_domains::CefDomainList::default_empty(),
-        ).expect("Fallback browser creation failed")
-    });
+            &cef_domains,
+        ).unwrap_or_else(|e| {
+            eprintln!("Failed to create browser (engine={}): {}", if cef_domains.matches(&url) { "cef" } else { "webkit" }, e);
+            crate::engine::Browser::open(
+                "about:blank",
+                Some(&network_session),
+                Some(&effective_scheme),
+                &crate::engine_domains::CefDomainList::default_empty(),
+            ).expect("Fallback browser creation failed")
+        })
+    };
     
     // Attach download handler to the WebView's actual NetworkSession so
     // it receives download-started signals from the same session the
@@ -259,6 +310,36 @@ fn build_window(
         });
     }
 
+    // Chromium handoff for navigations that happen inside this
+    // window (link clicks, form posts, JS navigations, redirects):
+    // engine selection at window creation can't see those, so every
+    // navigation policy decision is checked against the Chromium
+    // domain list. In a build without the CEF engine, a match is
+    // handed to an external Chromium-family browser and the WebKit
+    // navigation is cancelled (Iron stays on the current page).
+    {
+        let cef_domains_guard = cef_domains_mgr.clone();
+        browser.setup_navigation_guard(move |uri| {
+            if crate::chromium::needs_handoff(uri, &cef_domains_guard.borrow()) {
+                crate::chromium::open_external_chromium(uri);
+                return true;
+            }
+            false
+        });
+    }
+
+    // Hint mode: the page-side code reports when it finished on its
+    // own (auto-click on the last matching hint, or a commit click)
+    // so Rust-side state can be cleared. Without this sync the key
+    // handler kept treating the mode as active after the hints were
+    // gone and swallowed the user's typing.
+    {
+        let hints_bridge = hints.clone();
+        browser.setup_hint_bridge(move || {
+            hints_bridge.borrow_mut().note_js_finished();
+        });
+    }
+
     browser.setup_file_chooser(
         gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()),
     );
@@ -268,6 +349,28 @@ fn build_window(
         let history_mgr_nav = history_mgr.clone();
         browser.connect_navigation(move |url, title| {
             history_mgr_nav.borrow_mut().add(&url, title.as_deref());
+        });
+    }
+    // Mode state is per-page. The hint module lives in the old
+    // page's JS context (navigation wipes it), and insert mode's
+    // meaning — "keys go to the field I'm typing in" — doesn't
+    // carry across a navigation either. Reset both on every
+    // committed navigation so the user never lands on a fresh page
+    // with Iron's bindings silently dead (hint mode with no hints,
+    // insert mode with no field): a recurring "the browser stopped
+    // responding to keys" failure. No-ops when neither mode is
+    // active, e.g. on the initial load.
+    {
+        let hints_nav = hints.clone();
+        let input_mode_nav = input_mode.clone();
+        let browser_nav = browser.clone();
+        browser.connect_navigation(move |_url, _title| {
+            if hints_nav.borrow().active {
+                hints_nav.borrow_mut().deactivate(&browser_nav);
+            }
+            if input_mode_nav.is_active() {
+                input_mode_nav.deactivate(&browser_nav);
+            }
         });
     }
     {
@@ -425,14 +528,35 @@ fn build_window(
                     hints_clone.borrow_mut().select_prev(&browser);
                     return glib::Propagation::Stop;
                 }
+                // Pure modifier presses are not input to the hint
+                // filter and must not change mode state. The old
+                // catch-all deactivated hint mode on ANY
+                // non-graphic key, so brushing Shift or Ctrl
+                // cancelled the mode mid-use.
+                gdk::Key::Shift_L | gdk::Key::Shift_R
+                | gdk::Key::Control_L | gdk::Key::Control_R
+                | gdk::Key::Alt_L | gdk::Key::Alt_R
+                | gdk::Key::Meta_L | gdk::Key::Meta_R
+                | gdk::Key::Super_L | gdk::Key::Super_R
+                | gdk::Key::Caps_Lock | gdk::Key::ISO_Level3_Shift => {
+                    return glib::Propagation::Stop;
+                }
                 _ if keyval.to_unicode().is_some_and(|c| c.is_ascii_graphic()) => {
+                    // handle_key itself ignores characters that
+                    // can't appear in a hint label, so they no
+                    // longer poison the typed prefix.
                     if let Some(c) = keyval.to_unicode() {
                         hints_clone.borrow_mut().handle_key(c, &browser);
                     }
                     return glib::Propagation::Stop;
                 }
                 _ => {
-                    hints_clone.borrow_mut().deactivate(&browser);
+                    // Any other key (Tab, F-keys, …) is swallowed
+                    // without changing state. Hint mode exits only
+                    // via Escape, Enter-commit, or a click the JS
+                    // side reports through the hint bridge —
+                    // deterministic exits are what make the mode
+                    // feel reliable instead of capricious.
                     return glib::Propagation::Stop;
                 }
             }
@@ -698,6 +822,7 @@ fn build_window(
                     let history_mgr_cmd = history_mgr_clone.clone();
                     let tm_cmd = tm.clone();
                     let compat_mgr_cmd = compat_mgr_clone.clone();
+                    let cef_domains_cmd = cef_domains_mgr.clone();
                     let noctalia_provider_cmd = noctalia_provider.clone();
                     let history_mgr_changed = history_mgr_clone.clone();
                     let entry_state = state.clone();
@@ -806,7 +931,9 @@ fn build_window(
                         if let Some(cmd) = input.parse() {
                             match cmd {
                                 command::Command::Open(url) => {
-                                    if compat.borrow().matches(&url) {
+                                    if crate::chromium::needs_handoff(&url, &cef_domains_cmd.borrow()) {
+                                        crate::chromium::open_external_chromium(&url);
+                                    } else if compat.borrow().matches(&url) {
                                         crate::compat::CompatList::open_external(&url);
                                     } else {
                                         wv_for_cmd.load_uri(&url);
@@ -832,16 +959,7 @@ fn build_window(
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
                                         bar.unparent();
                                     }
-                                    let settings_box = if let Some(browser_cmd_wk) = browser_cmd.as_webkit() {
-                                        Some(settings::show_settings_overlay(&overlay_cmd, cfg_cmd.clone(), browser_cmd_wk))
-                                    } else {
-                                        eprintln!("Settings overlay not available for CEF-backed tabs yet");
-                                        None
-                                    };
-                                    if let Some(settings_box) = settings_box {
-                                        *settings_overlay_cmd.borrow_mut() = Some(settings_box.clone());
-                                        settings_box.grab_focus();
-                                    }
+                                    open_settings(&overlay_cmd, cfg_cmd.clone(), &browser_cmd, &settings_overlay_cmd);
                                 }
                                 command::Command::NewWindowOpen(url) => {
                                     let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), Some(&url));
@@ -878,7 +996,9 @@ fn build_window(
                                 command::Command::Search(query) => {
                                     if let Some(e) = cfg_cmd.borrow().search.default_engine().cloned() {
                                         let url = e.build_url(&query);
-                                        if compat_mgr_cmd.borrow().matches(&url) {
+                                        if crate::chromium::needs_handoff(&url, &cef_domains_cmd.borrow()) {
+                                            crate::chromium::open_external_chromium(&url);
+                                        } else if compat_mgr_cmd.borrow().matches(&url) {
                                             crate::compat::CompatList::open_external(&url);
                                         } else {
                                             wv_for_cmd.load_uri(&url);
@@ -972,6 +1092,26 @@ fn build_window(
                                 }
                                 command::Command::OpenExternal(url) => {
                                     crate::compat::CompatList::open_external(&url);
+                                }
+                                command::Command::ChromiumAdd(domain) => {
+                                    cef_domains_cmd.borrow_mut().add(&domain);
+                                    let _ = cef_domains_cmd.borrow().save();
+                                    eprintln!("[chromium] Added: {}", domain);
+                                }
+                                command::Command::ChromiumDel(domain) => {
+                                    cef_domains_cmd.borrow_mut().remove(&domain);
+                                    let _ = cef_domains_cmd.borrow().save();
+                                    eprintln!("[chromium] Removed: {}", domain);
+                                }
+                                command::Command::ChromiumList => {
+                                    let list = cef_domains_cmd.borrow();
+                                    eprintln!("[chromium] Domains: {:?}", list.list());
+                                }
+                                command::Command::OpenChromium(url) => {
+                                    let target = url.unwrap_or_else(|| wv_for_cmd.get_url());
+                                    if !target.is_empty() {
+                                        crate::chromium::open_external_chromium(&target);
+                                    }
                                 }
                             }
                         }
@@ -1168,6 +1308,10 @@ fn build_window(
                 }
                 "find" => {
                     find_overlay_clone.borrow_mut().activate(&overlay_clone, &browser_ref);
+                    return glib::Propagation::Stop;
+                }
+                "settings" => {
+                    open_settings(&overlay_clone, cfg_clone.clone(), &browser_ref, &settings_overlay_clone);
                     return glib::Propagation::Stop;
                 }
                 "reload" => {
