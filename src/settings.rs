@@ -47,39 +47,6 @@ pub fn show_settings_overlay(
     content.set_margin_end(80);
     content.set_margin_bottom(24);
 
-    // Section: CEF Track (browser engine update channel)
-    let cef_title = Label::new(Some("Browser Engine"));
-    cef_title.add_css_class("title-2");
-    cef_title.set_halign(Align::Start);
-    content.append(&cef_title);
-    
-    let cef_desc = Label::new(Some("Choose between stable (quarterly updates) or nightly (latest Chromium)"));
-    cef_desc.add_css_class("caption");
-    cef_desc.set_halign(Align::Start);
-    content.append(&cef_desc);
-    
-    let cef_row = GtkBox::new(Orientation::Horizontal, 8);
-    cef_row.set_margin_top(8);
-    
-    let cef_track_list = gtk4::StringList::new(&["Stable (Recommended)", "Nightly (Latest)"]);
-    let cef_track_combo = gtk4::DropDown::new(Some(cef_track_list.clone()), None::<&gtk4::Expression>);
-    cef_track_combo.set_hexpand(true);
-    cef_track_combo.set_selected(if config.borrow().cef_track == crate::config::CefTrack::Nightly { 1 } else { 0 });
-    
-    let config_cef = config.clone();
-    cef_track_combo.connect_selected_item_notify(move |combo| {
-        let mut cfg = config_cef.borrow_mut();
-        cfg.cef_track = if combo.selected() == 1 {
-            crate::config::CefTrack::Nightly
-        } else {
-            crate::config::CefTrack::Stable
-        };
-        let _ = cfg.save();
-    });
-    
-    cef_row.append(&cef_track_combo);
-    content.append(&cef_row);
-    
     // Section: Window Sleep Mode
     let sleep_title = Label::new(Some("Window Sleep Mode"));
     sleep_title.add_css_class("title-2");
@@ -319,8 +286,7 @@ pub fn show_settings_overlay(
     full.append(&esc_hint);
 
     let iron_version = env!("CARGO_PKG_VERSION");
-    let chromium_version = "147";
-    let version_label = Label::new(Some(&format!("Iron {} · Chromium {}", iron_version, chromium_version)));
+    let version_label = Label::new(Some(&format!("Iron {}", iron_version)));
     version_label.add_css_class("caption");
     version_label.add_css_class("command-help");
     version_label.set_margin_bottom(12);

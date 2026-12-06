@@ -18,13 +18,6 @@ pub struct Mode {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
-pub enum CefTrack {
-    #[default]
-    Stable,
-    Nightly,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub enum ColorSchemeMode {
     #[default]
     MatchSystem,
@@ -42,15 +35,6 @@ impl std::fmt::Display for ColorSchemeMode {
     }
 }
 
-impl std::fmt::Display for CefTrack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CefTrack::Stable => write!(f, "stable"),
-            CefTrack::Nightly => write!(f, "nightly"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default)]
@@ -59,8 +43,6 @@ pub struct Config {
     pub search: EngineRegistry,
     #[serde(default = "default_home_page")]
     pub home_page: String,
-    #[serde(default)]
-    pub cef_track: CefTrack,
     #[serde(default = "default_true")]
     pub enable_window_sleep: bool,
     #[serde(default)]
@@ -256,6 +238,11 @@ impl Default for Config {
                         action: "duplicate".to_string(),
                     },
                     KeyBinding {
+                        key: "n".to_string(),
+                        modifier: vec!["ctrl".to_string()],
+                        action: "new-window".to_string(),
+                    },
+                    KeyBinding {
                         key: "left".to_string(),
                         modifier: vec!["alt".to_string()],
                         action: "back".to_string(),
@@ -317,7 +304,6 @@ impl Default for Config {
             },
             search: crate::search::EngineRegistry::default(),
             home_page: default_home_page(),
-            cef_track: CefTrack::default(),
             enable_window_sleep: true,
             color_scheme_mode: ColorSchemeMode::default(),
         }
@@ -336,7 +322,6 @@ mod tests {
     fn config_default_has_expected_values() {
         let config = Config::default();
         assert_eq!(config.home_page, "https://duckduckgo.com");
-        assert_eq!(config.cef_track, CefTrack::Stable);
         assert!(config.enable_window_sleep);
         assert_eq!(config.color_scheme_mode, ColorSchemeMode::MatchSystem);
         assert!(!config.normal.bindings.is_empty());
@@ -376,6 +361,22 @@ mod tests {
         assert_eq!(loaded.color_scheme_mode, ColorSchemeMode::Dark);
     }
 
+    #[test]
+    fn config_legacy_cef_track_field_is_ignored() {
+        // Config files written by older Iron versions contain a
+        // `cef_track` key (the removed settings-page engine-channel
+        // chooser). Serde ignores unknown fields, so those files must
+        // keep loading instead of tripping the parse-failure path.
+        let toml_content = r#"
+home_page = "https://example.com"
+cef_track = "nightly"
+enable_window_sleep = false
+"#;
+        let loaded: Config = toml::from_str(toml_content).unwrap();
+        assert_eq!(loaded.home_page, "https://example.com");
+        assert!(!loaded.enable_window_sleep);
+    }
+
     // --- ColorSchemeMode::Display tests ---
 
     #[test]
@@ -383,14 +384,6 @@ mod tests {
         assert_eq!(ColorSchemeMode::MatchSystem.to_string(), "match-system");
         assert_eq!(ColorSchemeMode::Light.to_string(), "light");
         assert_eq!(ColorSchemeMode::Dark.to_string(), "dark");
-    }
-
-    // --- CefTrack::Display tests ---
-
-    #[test]
-    fn cef_track_display_strings() {
-        assert_eq!(CefTrack::Stable.to_string(), "stable");
-        assert_eq!(CefTrack::Nightly.to_string(), "nightly");
     }
 
     // --- Config binding tests ---
@@ -486,6 +479,52 @@ mod tests {
         let binding = config.get_binding_by_keyval(key, &modifier);
         assert!(binding.is_some());
         assert_eq!(binding.unwrap().action, "hint");
+    }
+
+    // --- Built-in vim-like binding defaults (Ctrl+i / Ctrl+n / Ctrl+r) ---
+
+    #[test]
+    fn config_default_ctrl_i_enters_insert_mode() {
+        use gtk4::gdk;
+
+        let config = Config::default();
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'i')) };
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "insert");
+
+        // Ctrl+Shift+I must NOT match — exact modifier matching.
+        let shifted = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        assert!(config.get_binding_by_keyval(key, &shifted).is_none());
+    }
+
+    #[test]
+    fn config_default_ctrl_n_opens_new_window() {
+        use gtk4::gdk;
+
+        let config = Config::default();
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'n')) };
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "new-window");
+
+        // Plain `n` (no modifier) must NOT match.
+        let no_mods = gdk::ModifierType::empty();
+        assert!(config.get_binding_by_keyval(key, &no_mods).is_none());
+    }
+
+    #[test]
+    fn config_default_ctrl_r_reloads() {
+        use gtk4::gdk;
+
+        let config = Config::default();
+        let key = unsafe { gdk::Key::from_glib(u32::from(b'r')) };
+        let modifier = gdk::ModifierType::CONTROL_MASK;
+        let binding = config.get_binding_by_keyval(key, &modifier);
+        assert!(binding.is_some());
+        assert_eq!(binding.unwrap().action, "reload");
     }
 
     // --- KeyBinding tests ---

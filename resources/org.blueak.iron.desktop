@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Iron
-Comment=GTK4 keyboard-driven web browser for BlueAK
+Comment=Keyboard-driven browser with vim keybinds
 Exec=iron %u
 Icon=org.blueak.iron
 Categories=Network;WebBrowser;

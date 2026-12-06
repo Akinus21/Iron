@@ -1323,6 +1323,14 @@ fn build_window(
                     let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), Some(&url));
                     return glib::Propagation::Stop;
                 }
+                "new-window" => {
+                    // A real new window on the home page (build_window
+                    // falls back to cfg.home_page when no URL is
+                    // given) — same window-creation path "duplicate"
+                    // uses, minus the current page's URL.
+                    let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), None);
+                    return glib::Propagation::Stop;
+                }
                 "back" => {
                     if browser_ref.can_go_back() { browser_ref.go_back(); }
                     return glib::Propagation::Stop;
