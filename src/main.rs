@@ -52,6 +52,23 @@ fn main() {
         std::process::exit(code);
     }
 
+    // File choosers must follow the system configuration. A desktop
+    // can route xdg-desktop-portal's FileChooser interface to a
+    // specific backend (Niello routes it to Patina's tag-based
+    // picker), and that backend is what "the system default file
+    // picker" means — GTK's built-in chooser widget silently bypasses
+    // it. GtkFileChooserNative (used by the choosers in
+    // webkit_browser.rs and download.rs) only talks to the portal when
+    // the process is sandboxed or GTK_USE_PORTAL=1 is in the
+    // environment, so set it here — in-process, before GTK
+    // initializes, and only when the environment hasn't already made
+    // an explicit choice — so the portal is reached no matter how
+    // Iron was launched: launcher, terminal, or autostart. Where no
+    // portal exists, the native dialog falls back to GTK's widget.
+    if std::env::var_os("GTK_USE_PORTAL").is_none() {
+        std::env::set_var("GTK_USE_PORTAL", "1");
+    }
+
     let app = adw::Application::new(
         Some("org.blueak.iron"),
         gio::ApplicationFlags::HANDLES_OPEN | gio::ApplicationFlags::HANDLES_COMMAND_LINE,

@@ -322,104 +322,62 @@ impl WebKitBrowserWrapper {
     }
 
     /// Handles WebKit's `run-file-chooser` signal, which fires when a
-    /// page's `<input type="file">` is activated. Shows GTK4's native
+    /// page's `<input type="file">` is activated. Shows the system
     /// file picker (single- or multi-select, matching what the page
     /// asked for) and reports the chosen path(s) back to WebKit, or
     /// cancels the upload if the user closes the dialog without
     /// picking anything.
     ///
-    /// NOTE: could not compile-verify this against the real webkit6
-    /// crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
-    /// available to build against) — same limitation as
-    /// setup_input_mode_bridge above. The signal name
-    /// (run-file-chooser) and FileChooserRequest's method names
-    /// (select_files/cancel) are carried over from the underlying
-    /// WebKitGTK C API with reasonable confidence, but the exact
-    /// method-name casing/signature in this specific webkit6-rs
-    /// version needs a real build to confirm.
-    /// Handles WebKit's `run-file-chooser` signal, which fires when a
-    /// page's `<input type="file">` is activated. Shows GTK4's native
-    /// file picker (single- or multi-select, matching what the page
-    /// asked for) and reports the chosen path(s) back to WebKit, or
-    /// cancels the upload if the user closes the dialog without
-    /// picking anything.
+    /// The picker is a GtkFileChooserNative, NOT the classic
+    /// FileChooserDialog widget this used before: the widget always
+    /// renders GTK's own chooser in-process, while the native dialog
+    /// routes through xdg-desktop-portal (main() sets GTK_USE_PORTAL=1
+    /// before GTK initializes — see there for why), so the desktop's
+    /// configured FileChooser backend is what actually opens. On a
+    /// system with no portal available the native dialog falls back
+    /// to GTK's widget by itself.
     ///
-    /// Uses the classic gtk4::FileChooserDialog rather than the newer
-    /// gtk4::FileDialog (GTK 4.10+) — the latter doesn't exist in
-    /// this project's gtk4 crate version.
-    ///
-    /// NOTE: could not compile-verify this against the real webkit6
-    /// crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
-    /// available to build against) — same limitation as
-    /// setup_input_mode_bridge above. The signal name
-    /// (run-file-chooser) and FileChooserRequest's method names
-    /// (select_multiple/select_files/cancel) are carried over from
-    /// the underlying WebKitGTK C API with reasonable confidence, but
-    /// exact casing/signature in this webkit6-rs version needs a
-    /// real build to confirm.
+    /// The dialog is driven with `run_future()` inside a spawned
+    /// local future that owns it: a FileChooserNative is a plain
+    /// GObject, not a toplevel window GTK keeps alive on its own, so
+    /// something has to hold it until the response arrives — the
+    /// future is that something.
     pub fn setup_file_chooser(&self, parent_window: gtk4::Window) {
         use webkit6::prelude::WebViewExt;
         self.web_view.connect_run_file_chooser(move |_wv, request| {
             let multiple = request.selects_multiple();
             let request_owned = request.clone();
 
-            if multiple {
-                let dialog = gtk4::FileChooserDialog::new(
-                    Some("Select Files"),
-                    Some(&parent_window),
-                    gtk4::FileChooserAction::Open,
-                    &[
-                        ("Cancel", gtk4::ResponseType::Cancel),
-                        ("Open", gtk4::ResponseType::Accept),
-                    ],
-                );
-                dialog.set_select_multiple(true);
-                dialog.connect_response(move |dialog, response| {
-                    if response == gtk4::ResponseType::Accept {
-                        let paths: Vec<String> = dialog
-                            .files()
-                            .iter::<gio::File>()
-                            .filter_map(|f| f.ok())
-                            .filter_map(|f| f.path())
-                            .map(|p| p.to_string_lossy().to_string())
-                            .collect();
-                        if paths.is_empty() {
-                            request_owned.cancel();
-                        } else {
-                            let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
-                            request_owned.select_files(&refs);
-                        }
-                    } else {
+            let dialog = gtk4::FileChooserNative::new(
+                Some(if multiple { "Select Files" } else { "Select File" }),
+                Some(&parent_window),
+                gtk4::FileChooserAction::Open,
+                Some("Open"),
+                Some("Cancel"),
+            );
+            dialog.set_select_multiple(multiple);
+
+            glib::MainContext::default().spawn_local(async move {
+                let response = dialog.run_future().await;
+                if response == gtk4::ResponseType::Accept {
+                    let paths: Vec<String> = dialog
+                        .files()
+                        .iter::<gio::File>()
+                        .filter_map(|f| f.ok())
+                        .filter_map(|f| f.path())
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    if paths.is_empty() {
                         request_owned.cancel();
-                    }
-                    dialog.close();
-                });
-                dialog.show();
-            } else {
-                let dialog = gtk4::FileChooserDialog::new(
-                    Some("Select File"),
-                    Some(&parent_window),
-                    gtk4::FileChooserAction::Open,
-                    &[
-                        ("Cancel", gtk4::ResponseType::Cancel),
-                        ("Open", gtk4::ResponseType::Accept),
-                    ],
-                );
-                dialog.connect_response(move |dialog, response| {
-                    if response == gtk4::ResponseType::Accept {
-                        if let Some(path) = dialog.file().and_then(|f| f.path()) {
-                            let path_str = path.to_string_lossy().to_string();
-                            request_owned.select_files(&[path_str.as_str()]);
-                        } else {
-                            request_owned.cancel();
-                        }
                     } else {
-                        request_owned.cancel();
+                        let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+                        request_owned.select_files(&refs);
                     }
-                    dialog.close();
-                });
-                dialog.show();
-            }
+                } else {
+                    request_owned.cancel();
+                }
+                dialog.destroy();
+            });
 
             true
         });

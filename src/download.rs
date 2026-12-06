@@ -58,25 +58,28 @@ impl DownloadManager {
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
             // decide-destination is a synchronous WebKit signal, but
-            // showing a native file picker is inherently async. Per
-            // WebKit's documented pattern for this: return `true` here
-            // (meaning "I'm handling this — don't apply your default
-            // behavior"), and call dl.set_destination() later,
-            // whenever the async dialog actually resolves. The
-            // download stays pending (not writing anywhere) until
-            // set_destination() is called.
+            // showing a file picker is inherently async. Per WebKit's
+            // documented pattern for this: return `true` here (meaning
+            // "I'm handling this — don't apply your default behavior"),
+            // and call dl.set_destination() later, whenever the async
+            // dialog actually resolves. The download stays pending (not
+            // writing anywhere) until set_destination() is called.
             //
-            // Uses the classic gtk4::FileChooserDialog rather than
-            // the newer gtk4::FileDialog (GTK 4.10+) — the latter
-            // doesn't exist in this project's gtk4 crate version.
-            let dialog = gtk4::FileChooserDialog::new(
+            // The picker is a GtkFileChooserNative, not the classic
+            // FileChooserDialog widget this used before: the native
+            // dialog routes through xdg-desktop-portal (main() sets
+            // GTK_USE_PORTAL=1 before GTK initializes), so the
+            // desktop's configured FileChooser backend — the system
+            // default picker — is what opens, with GTK's widget as the
+            // native dialog's own fallback when no portal exists. The
+            // spawned future owns the dialog (a plain GObject, not a
+            // toplevel window GTK keeps alive) until it resolves.
+            let dialog = gtk4::FileChooserNative::new(
                 Some("Save File"),
                 Some(&parent_window),
                 gtk4::FileChooserAction::Save,
-                &[
-                    ("Cancel", gtk4::ResponseType::Cancel),
-                    ("Save", gtk4::ResponseType::Accept),
-                ],
+                Some("Save"),
+                Some("Cancel"),
             );
             dialog.set_current_name(&filename);
             let _ = dialog.set_current_folder(Some(&gio::File::for_path(&downloads)));
@@ -84,7 +87,8 @@ impl DownloadManager {
             let mgr_save = mgr_decide.clone();
             let dl_save = dl.clone();
             let filename_for_fallback = filename.clone();
-            dialog.connect_response(move |dialog, response| {
+            glib::MainContext::default().spawn_local(async move {
+                let response = dialog.run_future().await;
                 if response == gtk4::ResponseType::Accept {
                     if let Some(path) = dialog.file().and_then(|f| f.path()) {
                         let dest_str = path.to_string_lossy().to_string();
@@ -110,9 +114,8 @@ impl DownloadManager {
                     eprintln!("[Download] save dialog cancelled");
                     dl_save.cancel();
                 }
-                dialog.close();
+                dialog.destroy();
             });
-            dialog.show();
 
             true
         });
