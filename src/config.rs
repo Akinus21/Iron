@@ -63,7 +63,7 @@ impl Config {
 
         if config_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&config_path) {
-                if let Ok(config) = toml::from_str::<Config>(&content) {
+                if let Some(config) = Self::parse_merged(&content) {
                     return config;
                 }
             }
@@ -115,10 +115,63 @@ impl Config {
     pub fn reload(&mut self) {
         let path = Self::config_path();
         if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Ok(new) = toml::from_str::<Config>(&content) {
+            if let Some(new) = Self::parse_merged(&content) {
                 *self = new;
             }
         }
+    }
+
+    /// Parses config TOML the way `load`/`reload` consume it: the
+    /// file's keybindings are merged OVER the built-in defaults
+    /// instead of replacing them.
+    ///
+    /// Replacement semantics were the bug: serde fills a present
+    /// `[[normal.bindings]]` table wholesale, so a config file that
+    /// defines only one or two bindings (exactly what a hand-edited
+    /// file or an older settings save looks like) silently erased
+    /// every other default — Ctrl+R reload, Ctrl+N new window,
+    /// Ctrl+I insert, slash find, Alt+arrows, scrolling — leaving a
+    /// browser whose keybindings "don't really seem to be working"
+    /// except for the couple the file happened to list. Merging
+    /// makes a partial file mean "these bindings, plus the usual
+    /// ones", which is what every user writing one means.
+    fn parse_merged(content: &str) -> Option<Config> {
+        let parsed: Config = toml::from_str(content).ok()?;
+        Some(parsed.merged_over_defaults())
+    }
+
+    /// The identity of a binding for merge purposes: its key name
+    /// (case-insensitive) plus its modifier set, normalized through
+    /// the same name→flag mapping the matcher uses, so `"ctrl"`,
+    /// `"CTRL"` and `"control"` in a file all count as the same
+    /// combo as the default's `"ctrl"`.
+    fn binding_combo(binding: &KeyBinding) -> (String, gtk4::gdk::ModifierType) {
+        let mut mods = gtk4::gdk::ModifierType::empty();
+        for mod_str in &binding.modifier {
+            mods |= Self::modifier_flag(mod_str);
+        }
+        (binding.key.to_lowercase(), mods)
+    }
+
+    /// Returns this config with its binding list replaced by: the
+    /// built-in defaults, with any file binding whose combo matches
+    /// a default overriding that default's action, and any file
+    /// binding with a new combo appended. Other config fields are
+    /// untouched (serde already defaults the absent ones).
+    fn merged_over_defaults(mut self) -> Config {
+        let mut merged = Config::default().normal.bindings;
+        for file_binding in self.normal.bindings.drain(..) {
+            let combo = Self::binding_combo(&file_binding);
+            match merged
+                .iter_mut()
+                .find(|b| Self::binding_combo(b) == combo)
+            {
+                Some(slot) => *slot = file_binding,
+                None => merged.push(file_binding),
+            }
+        }
+        self.normal.bindings = merged;
+        self
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -525,6 +578,110 @@ enable_window_sleep = false
         let binding = config.get_binding_by_keyval(key, &modifier);
         assert!(binding.is_some());
         assert_eq!(binding.unwrap().action, "reload");
+    }
+
+    // --- Merge-over-defaults tests (partial config files) ---
+
+    #[test]
+    fn config_partial_file_keeps_default_bindings() {
+        use gtk4::gdk;
+
+        // A hand-written config with only two bindings — the shape
+        // that used to leave the browser with exactly two working
+        // keys and every default (reload, new window, insert, find)
+        // silently gone.
+        let content = r#"
+[[normal.bindings]]
+key = "f"
+modifier = []
+action = "hint"
+
+[[normal.bindings]]
+key = "colon"
+modifier = ["shift"]
+action = "command"
+"#;
+        let config = Config::parse_merged(content).expect("partial config parses");
+
+        let ctrl = gdk::ModifierType::CONTROL_MASK;
+        let none = gdk::ModifierType::empty();
+
+        // The file's own bindings are present.
+        let f_key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
+        let b = config.get_binding_by_keyval(f_key, &none).expect("plain f");
+        assert_eq!(b.action, "hint");
+        let b = config
+            .get_binding_by_keyval(gdk::Key::colon, &gdk::ModifierType::SHIFT_MASK)
+            .expect("shift colon");
+        assert_eq!(b.action, "command");
+
+        // And the defaults the file never mentioned survive the merge.
+        let r_key = unsafe { gdk::Key::from_glib(u32::from(b'r')) };
+        let b = config.get_binding_by_keyval(r_key, &ctrl).expect("ctrl r");
+        assert_eq!(b.action, "reload");
+        let n_key = unsafe { gdk::Key::from_glib(u32::from(b'n')) };
+        let b = config.get_binding_by_keyval(n_key, &ctrl).expect("ctrl n");
+        assert_eq!(b.action, "new-window");
+        let i_key = unsafe { gdk::Key::from_glib(u32::from(b'i')) };
+        let b = config.get_binding_by_keyval(i_key, &ctrl).expect("ctrl i");
+        assert_eq!(b.action, "insert");
+        let b = config
+            .get_binding_by_keyval(gdk::Key::slash, &none)
+            .expect("plain slash");
+        assert_eq!(b.action, "find");
+    }
+
+    #[test]
+    fn config_file_binding_overrides_default_combo() {
+        use gtk4::gdk;
+
+        // Rebinding a combo that exists in the defaults replaces its
+        // action instead of shadowing/duplicating it.
+        let content = r#"
+[[normal.bindings]]
+key = "f"
+modifier = ["ctrl"]
+action = "find"
+"#;
+        let config = Config::parse_merged(content).expect("override config parses");
+
+        let f_key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
+        let b = config
+            .get_binding_by_keyval(f_key, &gdk::ModifierType::CONTROL_MASK)
+            .expect("ctrl f");
+        assert_eq!(b.action, "find");
+
+        let combo_count = config
+            .normal
+            .bindings
+            .iter()
+            .filter(|b| Config::binding_combo(b) == Config::binding_combo(&KeyBinding {
+                key: "f".to_string(),
+                modifier: vec!["ctrl".to_string()],
+                action: String::new(),
+            }))
+            .count();
+        assert_eq!(combo_count, 1, "override must not duplicate the combo");
+    }
+
+    #[test]
+    fn config_merge_normalizes_modifier_names() {
+        use gtk4::gdk;
+
+        // "CTRL" in a file is the same combo as the default's "ctrl":
+        // it must override, not append a second Ctrl+F.
+        let content = r#"
+[[normal.bindings]]
+key = "F"
+modifier = ["CTRL"]
+action = "find"
+"#;
+        let config = Config::parse_merged(content).expect("case config parses");
+        let f_key = unsafe { gdk::Key::from_glib(u32::from(b'f')) };
+        let b = config
+            .get_binding_by_keyval(f_key, &gdk::ModifierType::CONTROL_MASK)
+            .expect("ctrl f");
+        assert_eq!(b.action, "find");
     }
 
     // --- KeyBinding tests ---
