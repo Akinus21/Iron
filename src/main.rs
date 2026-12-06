@@ -712,9 +712,18 @@ fn build_window(
                     left_col.append(&cmd_title_lbl);
                     let cmd_list_widget = ListBox::new();
                     cmd_list_widget.set_selection_mode(SelectionMode::None);
-                    left_col.append(&cmd_list_widget);
-                    let left_scroll = ScrolledWindow::builder().vexpand(true).child(&left_col).build();
-                    columns.append(&left_scroll);
+                    // The bordered column box must NOT be the
+                    // scrolled window's child. As the viewport's
+                    // child, the box's frame was clipped/overpainted
+                    // by the scrolled window's own rendering (the
+                    // top edge and upper corners of every column
+                    // rendered incomplete — the frame never closed).
+                    // The frame now wraps the scrolled window: the
+                    // box owns the border, the list scrolls inside
+                    // it, and the title stays put while scrolling.
+                    let left_scroll = ScrolledWindow::builder().vexpand(true).child(&cmd_list_widget).build();
+                    left_col.append(&left_scroll);
+                    columns.append(&left_col);
 
                     let center_col = GtkBox::new(Orientation::Vertical, 4);
                     center_col.add_css_class("command-col");
@@ -727,9 +736,11 @@ fn build_window(
                     center_col.append(&hist_title_lbl);
                     let hist_list_widget = ListBox::new();
                     hist_list_widget.set_selection_mode(SelectionMode::None);
-                    center_col.append(&hist_list_widget);
-                    let center_scroll = ScrolledWindow::builder().vexpand(true).child(&center_col).build();
-                    columns.append(&center_scroll);
+                    // Frame outside the scrolled window — see the
+                    // Commands column for why.
+                    let center_scroll = ScrolledWindow::builder().vexpand(true).child(&hist_list_widget).build();
+                    center_col.append(&center_scroll);
+                    columns.append(&center_col);
 
                     let right_col = GtkBox::new(Orientation::Vertical, 4);
                     right_col.add_css_class("command-col");
@@ -802,9 +813,11 @@ fn build_window(
                         row.set_child(Some(&h));
                         kb_list_widget.append(&row);
                     }
-                    right_col.append(&kb_list_widget);
-                    let right_scroll = ScrolledWindow::builder().vexpand(true).child(&right_col).build();
-                    columns.append(&right_scroll);
+                    // Frame outside the scrolled window — see the
+                    // Commands column for why.
+                    let right_scroll = ScrolledWindow::builder().vexpand(true).child(&kb_list_widget).build();
+                    right_col.append(&right_scroll);
+                    columns.append(&right_col);
 
                     full_overlay.append(&columns);
 
