@@ -486,40 +486,142 @@ impl WebKitBrowserWrapper {
 
     /// Handles WebKit's `create` signal, which fires when a page
     /// tries to open a new window/tab (`target="_blank"`, JS
-    /// `window.open()`, etc). Without handling this at all, WebKit
-    /// has nowhere to navigate the request and silently does
-    /// nothing — which is exactly what "download" links routed
-    /// through an intermediate page/new-tab look like from the
-    /// outside: click, and nothing visibly happens.
+    /// `window.open()`, etc). Iron's model is one window per page,
+    /// so the target URI is handed to `on_new_window` — main.rs
+    /// opens a real Iron window for it — and no WebKit-level view
+    /// is returned.
     ///
-    /// This doesn't open a real Iron window for it. It creates a
-    /// "related" WebView (sharing this view's process/NetworkSession
-    /// via WebKit's related-view mechanism) purely as a navigation
-    /// target for WebKit to use internally — never attached to any
-    /// GTK container, never shown. If that navigation turns out to
-    /// be an actual page, it'll just sit there invisibly (a real
-    /// popup-window feature is future work, out of scope for what
-    /// was asked). If it's a download (the common case for
-    /// "download" links using target="_blank"), the shared
-    /// NetworkSession's already-connected `download-started` handler
-    /// (see download.rs) picks it up exactly like a same-window
-    /// download would.
-    ///
-    /// NOTE: could not compile-verify this against the real webkit6
-    /// crate in this sandbox (no system WebKitGTK/GTK4 dev libraries
-    /// available to build against) — same limitation as the other
-    /// webkit6-specific methods above. `connect_create`'s closure
-    /// signature and `WebView::builder().related_view(...)` are
-    /// carried over from the documented WebKitGTK C API
-    /// (webkit_web_view_new_with_related_view /
-    /// WebKitWebView::create) with reasonable confidence, but this
-    /// needs a real build to confirm.
-    pub fn setup_new_window_handler(&self) {
-        self.web_view.connect_create(move |web_view, _navigation_action| {
-            let related = WebView::builder()
-                .related_view(web_view)
-                .build();
-            Some(related.into())
+    /// This used to return a "related" WebView that was never
+    /// attached to any GTK container and never shown, on the theory
+    /// that it only needed to exist so downloads routed through a
+    /// new-tab link would still fire the session's download-started
+    /// handler. In practice the overwhelming majority of
+    /// target=_blank links are ordinary pages: they loaded fully —
+    /// scripts, timers and all — inside a view the user could not
+    /// see, so the click appeared to do nothing at all (the "links
+    /// not opening" report), and every such click left another
+    /// live, invisible page rendering for the rest of the session,
+    /// which is also why long sessions got progressively slower.
+    /// Downloads still work through the new window: a navigation
+    /// that turns into a download fires the shared
+    /// NetworkSession's download-started handler (see download.rs)
+    /// exactly as a same-window download does.
+    pub fn setup_new_window_handler<F: Fn(String) + 'static>(&self, on_new_window: F) {
+        use webkit6::prelude::WebViewExt;
+        self.web_view.connect_create(move |_web_view, navigation_action| {
+            if let Some(request) = navigation_action.request() {
+                if let Some(uri) = request.uri() {
+                    on_new_window(uri.to_string());
+                }
+            }
+            None
         });
+    }
+
+    /// Registers recovery for failed page loads.
+    ///
+    /// When WebKit's network process dies — observed in the wild as
+    /// a libsoup HTTP/2 assertion abort (SIGABRT in
+    /// WebKitNetworkProcess) that takes ALL networking down with it
+    /// — WebKit respawns the process, but every in-flight load fails
+    /// and, with no handler registered, the user was left staring at
+    /// a dead page with no indication anything had gone wrong. This
+    /// handler logs every load failure to stderr, and for
+    /// transport-level failures (anything in WebKit's network-error
+    /// domain except an explicit user cancellation, or a GIO
+    /// transport error) it retries the load exactly once: by the
+    /// time the failure surfaces, the replacement network process
+    /// is up, so the retry normally succeeds. The once-per-URI
+    /// guard (15s window, cleared on the next committed navigation)
+    /// makes a retry loop impossible — a genuinely unreachable page
+    /// fails twice and then stays failed, as it should.
+    pub fn setup_load_failure_recovery(&self) {
+        // (uri, when) of the most recent automatic retry, if any.
+        let last_retry: Rc<RefCell<Option<(String, std::time::Instant)>>> =
+            Rc::new(RefCell::new(None));
+
+        {
+            let last_retry = last_retry.clone();
+            self.web_view.connect_load_changed(move |_wv, load_event| {
+                if load_event == webkit6::LoadEvent::Committed {
+                    *last_retry.borrow_mut() = None;
+                }
+            });
+        }
+
+        self.web_view.connect_load_failed(move |wv, _load_event, failing_uri, error| {
+            eprintln!("[load] failed for {}: {}", failing_uri, error);
+            if !load_error_is_recoverable(error) {
+                return false;
+            }
+            let now = std::time::Instant::now();
+            let mut guard = last_retry.borrow_mut();
+            if let Some((uri, when)) = guard.as_ref() {
+                if uri == failing_uri
+                    && now.duration_since(*when) < std::time::Duration::from_secs(15)
+                {
+                    return false;
+                }
+            }
+            *guard = Some((failing_uri.to_string(), now));
+            drop(guard);
+            wv.load_uri(failing_uri);
+            true
+        });
+    }
+}
+
+/// Classifies a `load-failed` error as a transport-level failure
+/// worth one automatic retry (see `setup_load_failure_recovery`).
+/// Kept as a free function over the error value alone so it can be
+/// unit-tested with synthetic GErrors, without a live WebView.
+fn load_error_is_recoverable(error: &glib::Error) -> bool {
+    // WebKit's own network errors: everything except an explicit
+    // cancellation (user pressed stop, or a newer load superseded
+    // this one — retrying either would resurrect a page the user
+    // deliberately left).
+    if let Some(kind) = error.kind::<webkit6::NetworkError>() {
+        return kind != webkit6::NetworkError::Cancelled;
+    }
+    // GIO transport errors — including the IPC channel to the
+    // network process dying underneath an in-flight load, which is
+    // exactly what a WebKitNetworkProcess crash surfaces as.
+    error.kind::<gio::IOErrorEnum>().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_failure_is_recoverable() {
+        let err = glib::Error::new(webkit6::NetworkError::Failed, "boom");
+        assert!(load_error_is_recoverable(&err));
+    }
+
+    #[test]
+    fn network_transport_error_is_recoverable() {
+        // WEBKIT_NETWORK_ERROR_TRANSPORT is the class a dead
+        // network process surfaces as.
+        let err = glib::Error::new(webkit6::NetworkError::Transport, "died");
+        assert!(load_error_is_recoverable(&err));
+    }
+
+    #[test]
+    fn user_cancellation_is_not_recoverable() {
+        let err = glib::Error::new(webkit6::NetworkError::Cancelled, "stopped");
+        assert!(!load_error_is_recoverable(&err));
+    }
+
+    #[test]
+    fn gio_transport_error_is_recoverable() {
+        let err = glib::Error::new(gio::IOErrorEnum::Failed, "channel died");
+        assert!(load_error_is_recoverable(&err));
+    }
+
+    #[test]
+    fn unrelated_error_is_not_recoverable() {
+        let err = glib::Error::new(glib::FileError::Noent, "no such file");
+        assert!(!load_error_is_recoverable(&err));
     }
 }

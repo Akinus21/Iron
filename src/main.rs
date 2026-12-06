@@ -343,7 +343,27 @@ fn build_window(
     browser.setup_file_chooser(
         gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()),
     );
-    browser.setup_new_window_handler();
+    // target=_blank / window.open: Iron is one window per page, so
+    // a page asking for a new view gets a real new Iron window —
+    // the same window-creation path "duplicate" uses. (The wrapper
+    // used to satisfy WebKit's create signal with an invisible
+    // related view; see webkit_browser.rs for what that broke.)
+    {
+        let app_nw = app.clone();
+        let cfg_nw = cfg.clone();
+        let session_mgr_nw = session_mgr.clone();
+        let history_mgr_nw = history_mgr.clone();
+        browser.setup_new_window_handler(move |url| {
+            let _ = build_window(
+                &app_nw,
+                cfg_nw.clone(),
+                session_mgr_nw.clone(),
+                history_mgr_nw.clone(),
+                Some(&url),
+            );
+        });
+    }
+    browser.setup_load_failure_recovery();
 
     {
         let history_mgr_nav = history_mgr.clone();

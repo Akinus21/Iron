@@ -218,9 +218,18 @@ impl Browser {
         }
     }
 
-    pub fn setup_new_window_handler(&self) {
+    pub fn setup_new_window_handler<F: Fn(String) + 'static>(&self, on_new_window: F) {
         match self {
-            Browser::WebKit(w) => w.setup_new_window_handler(),
+            Browser::WebKit(w) => w.setup_new_window_handler(on_new_window),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    /// See `WebKitBrowserWrapper::setup_load_failure_recovery`.
+    pub fn setup_load_failure_recovery(&self) {
+        match self {
+            Browser::WebKit(w) => w.setup_load_failure_recovery(),
             #[cfg(feature = "cef")]
             Browser::Cef(_) => {}
         }
