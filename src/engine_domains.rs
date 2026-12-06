@@ -89,16 +89,34 @@ impl CefDomainList {
         Self { domains: Vec::new() }
     }
 
-    /// True if `url`'s host matches an entry in the list (substring
-    /// match on host, same rule compat.rs uses) — meaning this page
-    /// should be opened with CEF rather than WebKit.
+    /// True if `url`'s host is an entry in the list or a subdomain
+    /// of one — meaning this page should be opened with CEF rather
+    /// than WebKit (or, in a build without CEF, handed off to an
+    /// external Chromium; see chromium.rs).
+    ///
+    /// This used to be a raw substring match on the host, with a
+    /// whole-string substring fallback for unparseable input. That
+    /// matched lookalike hosts (`notclaude.ai`,
+    /// `claude.ai.evil.com`) and any URL merely *mentioning* a
+    /// listed domain in its path or query — navigations the user
+    /// never listed were intercepted and cancelled in WebKit, which
+    /// reads as "this link doesn't open". Host-boundary matching
+    /// (exact, or dot-suffix for subdomains) keeps the intended
+    /// behavior — `www.claude.ai` still matches `claude.ai` —
+    /// without the false positives. Unparseable or hostless input
+    /// never matches: it isn't a navigation to a listed domain.
     pub fn matches(&self, url: &str) -> bool {
-        if let Ok(parsed) = url::Url::parse(url) {
-            if let Some(host) = parsed.host_str() {
-                return self.domains.iter().any(|d| host.contains(d.as_str()));
-            }
-        }
-        self.domains.iter().any(|d| url.contains(d.as_str()))
+        let host = match url::Url::parse(url) {
+            Ok(parsed) => match parsed.host_str() {
+                Some(h) => h.to_lowercase(),
+                None => return false,
+            },
+            Err(_) => return false,
+        };
+        self.domains.iter().any(|d| {
+            let d = d.to_lowercase();
+            host == d || host.ends_with(&format!(".{}", d))
+        })
     }
 }
 
@@ -136,9 +154,21 @@ mod tests {
     }
 
     #[test]
-    fn matches_falls_back_to_substring_on_unparseable_input() {
+    fn matches_rejects_lookalike_hosts() {
+        let list = CefDomainList::default();
+        // Substring matching used to intercept all of these.
+        assert!(!list.matches("https://notclaude.ai/"));
+        assert!(!list.matches("https://claude.ai.evil.com/"));
+        assert!(!list.matches("https://example.com/?next=claude.ai"));
+        // Genuine subdomains still match.
+        assert!(list.matches("https://www.claude.ai/"));
+        assert!(list.matches("https://claude.ai/"));
+    }
+
+    #[test]
+    fn matches_unparseable_input_never_matches() {
         let mut list = CefDomainList::default();
         list.add("weird-token");
-        assert!(list.matches("not a url but has weird-token in it"));
+        assert!(!list.matches("not a url but has weird-token in it"));
     }
 }
