@@ -52,6 +52,17 @@ fn main() {
         std::process::exit(code);
     }
 
+    // `--version` / `-V`: print and exit before any GTK/WebKit state
+    // exists. Anything that probes Iron's version must get an instant,
+    // side-effect-free answer — niello-init's login pass ran
+    // `iron --version` on 2026-12-07, the probe launched the full
+    // browser instead, and the hung process wedged the whole session
+    // startup behind it.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("Iron {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     // File choosers must follow the system configuration. A desktop
     // can route xdg-desktop-portal's FileChooser interface to a
     // specific backend (Niello routes it to Patina's tag-based
