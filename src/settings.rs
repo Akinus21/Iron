@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gio::ListModel;
@@ -195,6 +195,85 @@ pub fn show_settings_overlay(
     });
 
     content.append(&search_combo);
+
+    // Section: Linkding Bookmark Sync
+    let ld_title = Label::new(Some("Linkding Bookmark Sync"));
+    ld_title.add_css_class("title-2");
+    ld_title.set_halign(Align::Start);
+    content.append(&ld_title);
+
+    let ld_desc = Label::new(Some("Sync bookmarks with a Linkding instance. Bookmarks sync when both fields are set; clear both for local-only bookmarks."));
+    ld_desc.add_css_class("caption");
+    ld_desc.set_halign(Align::Start);
+    content.append(&ld_desc);
+
+    let ld_url_row = GtkBox::new(Orientation::Horizontal, 8);
+    ld_url_row.set_margin_top(8);
+
+    let ld_url_entry = Entry::new();
+    ld_url_entry.set_hexpand(true);
+    ld_url_entry.set_placeholder_text(Some("Linkding instance URL (e.g. https://links.akinus21.com)"));
+    ld_url_entry.set_text(&config.borrow().linkding_url);
+    ld_url_row.append(&ld_url_entry);
+    content.append(&ld_url_row);
+
+    let ld_token_row = GtkBox::new(Orientation::Horizontal, 8);
+    ld_token_row.set_margin_top(8);
+
+    let ld_token_entry = Entry::new();
+    ld_token_entry.set_hexpand(true);
+    ld_token_entry.set_placeholder_text(Some("Linkding API token"));
+    ld_token_entry.set_text(&config.borrow().linkding_token);
+    ld_token_entry.set_visibility(false);
+    ld_token_entry.set_icon_from_icon_name(
+        gtk4::EntryIconPosition::Secondary,
+        Some("view-reveal-symbolic"),
+    );
+    ld_token_entry.set_icon_tooltip_text(
+        gtk4::EntryIconPosition::Secondary,
+        Some("Show/hide token"),
+    );
+    // Track the masked state ourselves: Entry's visibility getter
+    // would collide with Widget::is_visible in the prelude.
+    let ld_token_shown = Rc::new(Cell::new(false));
+    let ld_token_shown_c = ld_token_shown.clone();
+    ld_token_entry.connect_icon_press(move |entry, _pos| {
+        let shown = !ld_token_shown_c.get();
+        ld_token_shown_c.set(shown);
+        entry.set_visibility(shown);
+    });
+
+    let save_ld_btn = Button::with_label("Save");
+    save_ld_btn.add_css_class("suggested-action");
+
+    let config_ld = config.clone();
+    let ld_url_entry_c = ld_url_entry.clone();
+    let ld_token_entry_c = ld_token_entry.clone();
+    save_ld_btn.connect_clicked(move |_btn| {
+        let url = ld_url_entry_c.text().to_string().trim().to_string();
+        let token = ld_token_entry_c.text().to_string().trim().to_string();
+        // Home Page idiom: refuse the save and keep the old values
+        // when the input is unusable — here, a non-empty URL that
+        // is not an absolute http(s) URL with a host.
+        if !crate::config::is_valid_linkding_url(&url) {
+            return;
+        }
+        {
+            let mut cfg = config_ld.borrow_mut();
+            cfg.linkding_url = url.clone();
+            cfg.linkding_token = token.clone();
+            let _ = cfg.save();
+        }
+        // Take effect immediately: spawn_sync reads its targets
+        // from these arguments and no-ops when either is blank,
+        // so a save (or a clear back to local-only) needs no
+        // restart.
+        crate::linkding::spawn_sync(&url, &token);
+    });
+
+    ld_token_row.append(&ld_token_entry);
+    ld_token_row.append(&save_ld_btn);
+    content.append(&ld_token_row);
 
     // Section: Current keybindings
     let kb_title = Label::new(Some("Key Bindings"));

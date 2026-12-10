@@ -63,6 +63,39 @@ fn default_true() -> bool {
     true
 }
 
+/// Whether a Linkding instance URL entered in the settings UI may
+/// be saved. An empty (or whitespace-only) value is valid — it
+/// means "not configured", and bookmarks stay local-only. A
+/// non-empty value must be an absolute http(s) URL with a host;
+/// anything else is almost certainly a paste error, and saving it
+/// would leave every sync attempt failing quietly against a
+/// nonsense address.
+pub fn is_valid_linkding_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return true;
+    }
+    let rest = match url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    // The authority runs to the first path/query/fragment
+    // delimiter; the host is the authority minus any userinfo
+    // and port.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    !host.is_empty()
+}
+
 fn default_home_page() -> String {
     "https://duckduckgo.com".to_string()
 }
@@ -478,6 +511,55 @@ linkding_token = "abc123"
         config.linkding_url = String::new();
         config.linkding_token = "abc123".to_string();
         assert!(!config.linkding_configured());
+    }
+
+    #[test]
+    fn config_linkding_save_roundtrip_preserves_both_keys() {
+        // The settings UI writes through Config::save (toml
+        // serialization of the whole struct); both Linkding keys
+        // must survive that round-trip or the UI would silently
+        // drop the user's sync setup on the next save of anything.
+        let mut config = Config::default();
+        config.linkding_url = "https://links.akinus21.com".to_string();
+        config.linkding_token = "deadbeefcafe".to_string();
+
+        let serialized = toml::to_string(&config).unwrap();
+        assert!(serialized.contains("linkding_url"));
+        assert!(serialized.contains("linkding_token"));
+
+        let loaded: Config = toml::from_str(&serialized).unwrap();
+        assert_eq!(loaded.linkding_url, "https://links.akinus21.com");
+        assert_eq!(loaded.linkding_token, "deadbeefcafe");
+        assert!(loaded.linkding_configured());
+    }
+
+    // --- Linkding URL validation (settings UI save gate) ---
+
+    #[test]
+    fn linkding_url_empty_means_unconfigured_and_is_valid() {
+        assert!(is_valid_linkding_url(""));
+        assert!(is_valid_linkding_url("   "));
+    }
+
+    #[test]
+    fn linkding_url_schemeless_is_rejected() {
+        assert!(!is_valid_linkding_url("links.akinus21.com"));
+        assert!(!is_valid_linkding_url("ftp://links.akinus21.com"));
+    }
+
+    #[test]
+    fn linkding_url_absolute_http_urls_are_valid() {
+        assert!(is_valid_linkding_url("https://links.akinus21.com"));
+        assert!(is_valid_linkding_url("https://links.akinus21.com/"));
+        assert!(is_valid_linkding_url("http://localhost:9090"));
+        assert!(is_valid_linkding_url("  https://links.akinus21.com  "));
+    }
+
+    #[test]
+    fn linkding_url_without_host_is_rejected() {
+        assert!(!is_valid_linkding_url("https://"));
+        assert!(!is_valid_linkding_url("https:///bookmarks"));
+        assert!(!is_valid_linkding_url("https://:9090"));
     }
 
     // --- ColorSchemeMode::Display tests ---
