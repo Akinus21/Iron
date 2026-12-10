@@ -19,6 +19,11 @@ pub enum Command {
     History,
     ClearHistory,
     DeleteHistory(String),
+    /// Bookmark the given URL, or the current page when `None`
+    /// (same convention as `OpenChromium`).
+    BookmarkAdd(Option<String>),
+    BookmarkDel(String),
+    Bookmarks,
     ReloadTheme,
     Recolor,
     RecolorReload,
@@ -120,6 +125,26 @@ impl CommandInput {
             "history" | "hist" => Some(Command::History),
             "clear-history" | "ch" => Some(Command::ClearHistory),
             "delete-history" | "dh" => Some(Command::DeleteHistory(rest.to_string())),
+            "bookmark-add" | "ba" => {
+                if rest.is_empty() {
+                    Some(Command::BookmarkAdd(None))
+                } else {
+                    let url = if rest.starts_with("http") {
+                        rest.to_string()
+                    } else {
+                        format!("https://{}", rest)
+                    };
+                    Some(Command::BookmarkAdd(Some(url)))
+                }
+            }
+            "bookmark-del" | "bd" => {
+                if rest.is_empty() {
+                    None
+                } else {
+                    Some(Command::BookmarkDel(rest.to_string()))
+                }
+            }
+            "bookmarks" | "bm" => Some(Command::Bookmarks),
             "reload-theme" | "rt" => Some(Command::ReloadTheme),
             "compat-add" | "ca" => {
                 let after = self.raw.strip_prefix("compat-add").unwrap_or("").trim();
@@ -339,6 +364,49 @@ mod tests {
         let input = CommandInput::new("delete-history https://example.com");
         let cmd = input.parse();
         assert!(matches!(cmd, Some(Command::DeleteHistory(url)) if url == "https://example.com"));
+    }
+
+    // --- parse: bookmark commands ---
+
+    #[test]
+    fn parse_bookmark_add_without_url_means_current_page() {
+        let input = CommandInput::new("bookmark-add");
+        assert!(matches!(input.parse(), Some(Command::BookmarkAdd(None))));
+    }
+
+    #[test]
+    fn parse_bookmark_add_with_url() {
+        let input = CommandInput::new("bookmark-add https://example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::BookmarkAdd(Some(url))) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn parse_bookmark_add_auto_prepends_https() {
+        let input = CommandInput::new("ba example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::BookmarkAdd(Some(url))) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn parse_bookmark_del_command() {
+        let input = CommandInput::new("bookmark-del https://example.com");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::BookmarkDel(url)) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn parse_bookmark_del_without_url_returns_none() {
+        let input = CommandInput::new("bd");
+        assert!(input.parse().is_none());
+    }
+
+    #[test]
+    fn parse_bookmarks_list_command() {
+        let input = CommandInput::new("bookmarks");
+        assert!(matches!(input.parse(), Some(Command::Bookmarks)));
+        let input = CommandInput::new("bm");
+        assert!(matches!(input.parse(), Some(Command::Bookmarks)));
     }
 
     // --- parse: compat commands ---

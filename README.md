@@ -54,13 +54,13 @@ brew install Akinus21/homebrew-tap/iron
 - [x] Duplicate window (`:duplicate` / `Ctrl+d`) — clones current window with same page
 - [x] Copy address to clipboard (`:copy-address` / `:cpa`) — copies current URL
 - [x] SQLite browsing history — auto-tracked on page load, fuzzy-searchable in overlay, `:history` / `:hist` overlay, `:clear-history` / `:ch`, `:delete-history URL` / `:dh URL`
+- [x] Bookmarks — SQLite store, `:bookmark-add` / `:bookmark-del` / `:bookmarks`, included (and boosted) in the `:open` fuzzy matches, optional sync with a self-hosted Linkding instance — see "Bookmarks and Linkding sync" below
 - [x] Settings overlay (`:settings` / `:set`) — fullscreen overlay with keybinding editor, no modal window
 
 ### ToDo
 - [x] Download manager — intercept WebKit downloads, auto-save to XDG_DOWNLOAD_DIR, uniquify filenames, Gio desktop notification, `xdg-open` folder action
 - [x] Session management — persistent cookies (SQLite `cookies.sqlite`), third-party cookie blocking, WebKit-native credential storage via libsecret/keyring, `:clear-site-data` / `:csd`, `:clear-cookies` / `:cc`, incognito-ready `NetworkSession`
 - [ ] History (SQLite via `rusqlite`, `:history` command)
-- [ ] Bookmarks (SQLite, `:bookmark` command, completions in command overlay)
 - [ ] Ad blocker (content-blocking rules)
 - [ ] User scripts & user stylesheets
 - [ ] Pop-up blocker (blacklist/whitelist)
@@ -69,6 +69,45 @@ brew install Akinus21/homebrew-tap/iron
 - [ ] Fullscreen mode (`F11`)
 - [ ] Private browsing / incognito mode
 - [ ] Flatpak packaging
+
+## Bookmarks and Linkding sync
+
+Bookmarks live in SQLite at `~/.local/share/iron/bookmarks.sqlite`
+and are managed from the command palette:
+
+- `:bookmark-add [URL]` / `:ba` — bookmark the current page, or the
+  given URL
+- `:bookmark-del URL` / `:bd` — remove a bookmark
+- `:bookmarks` / `:bm` — list bookmarks (printed to stderr, like
+  `:compat-list`)
+
+Bookmarks are part of the `:open` command's fuzzy matching: the
+candidate set is history ∪ bookmarks, deduplicated by URL. A
+bookmark gets a ranking boost over a plain history hit (it was
+saved deliberately) and is marked with a ★ in the result list.
+
+To sync bookmarks with a self-hosted [Linkding](https://github.com/sissbruecker/linkding)
+instance, add both settings to `~/.config/iron/config.toml`:
+
+```toml
+linkding_url = "https://links.example.com"
+linkding_token = "your-api-token"
+```
+
+(The token comes from Linkding's Settings → Integrations page.)
+With both set, Iron syncs in a background thread at startup and
+after every local add/remove. With either missing, bookmarks are
+local-only and no network calls are made. A sync failure (instance
+down, bad token) is logged and ignored — browsing never depends on
+it.
+
+Sync is a union by URL: bookmarks only on the instance are pulled
+down, bookmarks only local are pushed up, and for a URL present in
+both, the instance's title and tags win — Linkding is the shared
+source of truth. One known limitation: deleting a bookmark locally
+attempts an immediate remote delete, but if that attempt fails
+(e.g. you're offline), the next sync pulls the bookmark back. There
+are no deletion tombstones.
 
 ## Chromium fallback for sites WebKit can't handle
 

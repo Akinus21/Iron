@@ -47,6 +47,16 @@ pub struct Config {
     pub enable_window_sleep: bool,
     #[serde(default)]
     pub color_scheme_mode: ColorSchemeMode,
+    /// Optional Linkding instance to sync bookmarks with (see
+    /// src/linkding.rs). Both must be set for sync to happen; with
+    /// either empty, bookmarks are local-only and Iron makes no
+    /// network calls for them. The token lives here because this
+    /// file is where Iron keeps all of its settings today (there is
+    /// no separate secrets store), and config.toml is per-user.
+    #[serde(default)]
+    pub linkding_url: String,
+    #[serde(default)]
+    pub linkding_token: String,
 }
 
 fn default_true() -> bool {
@@ -172,6 +182,12 @@ impl Config {
         }
         self.normal.bindings = merged;
         self
+    }
+
+    /// Whether Linkding bookmark sync is configured: both the
+    /// instance URL and an API token are present.
+    pub fn linkding_configured(&self) -> bool {
+        !self.linkding_url.trim().is_empty() && !self.linkding_token.trim().is_empty()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -359,6 +375,8 @@ impl Default for Config {
             home_page: default_home_page(),
             enable_window_sleep: true,
             color_scheme_mode: ColorSchemeMode::default(),
+            linkding_url: String::new(),
+            linkding_token: String::new(),
         }
     }
 }
@@ -428,6 +446,38 @@ enable_window_sleep = false
         let loaded: Config = toml::from_str(toml_content).unwrap();
         assert_eq!(loaded.home_page, "https://example.com");
         assert!(!loaded.enable_window_sleep);
+    }
+
+    // --- Linkding settings tests ---
+
+    #[test]
+    fn config_linkding_defaults_to_unconfigured() {
+        let config = Config::default();
+        assert_eq!(config.linkding_url, "");
+        assert_eq!(config.linkding_token, "");
+        assert!(!config.linkding_configured());
+    }
+
+    #[test]
+    fn config_linkding_parsed_from_toml() {
+        let toml_content = r#"
+linkding_url = "https://links.example.com"
+linkding_token = "abc123"
+"#;
+        let loaded: Config = toml::from_str(toml_content).unwrap();
+        assert_eq!(loaded.linkding_url, "https://links.example.com");
+        assert_eq!(loaded.linkding_token, "abc123");
+        assert!(loaded.linkding_configured());
+    }
+
+    #[test]
+    fn config_linkding_needs_both_url_and_token() {
+        let mut config = Config::default();
+        config.linkding_url = "https://links.example.com".to_string();
+        assert!(!config.linkding_configured());
+        config.linkding_url = String::new();
+        config.linkding_token = "abc123".to_string();
+        assert!(!config.linkding_configured());
     }
 
     // --- ColorSchemeMode::Display tests ---

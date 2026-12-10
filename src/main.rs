@@ -1,4 +1,5 @@
 #![allow(dead_code, unused_imports)]
+pub mod bookmarks;
 pub mod cac;
 #[cfg(feature = "cef")]
 pub mod cef_browser;
@@ -14,6 +15,7 @@ pub mod fuzzy;
 pub mod hints;
 pub mod history;
 pub mod input_mode;
+pub mod linkding;
 pub mod noctalia;
 pub mod recolor;
 pub mod search;
@@ -21,6 +23,7 @@ pub mod webkit_browser;
 pub mod session;
 pub mod settings;
 
+use bookmarks::BookmarkManager;
 use command::CommandInput;
 use config::Config;
 use download::DownloadManager;
@@ -94,6 +97,13 @@ fn main() {
         let cfg = Rc::new(RefCell::new(Config::load()));
         let session_mgr = session::build_session_mgr();
         let history_mgr = Rc::new(RefCell::new(HistoryManager::new()));
+        let bookmark_mgr = Rc::new(RefCell::new(BookmarkManager::new()));
+        // Startup Linkding sync (background thread; a no-op unless
+        // an instance is configured — see linkding::spawn_sync).
+        {
+            let cfg_ref = cfg.borrow();
+            linkding::spawn_sync(&cfg_ref.linkding_url, &cfg_ref.linkding_token);
+        }
         let args: Vec<String> = std::env::args().collect();
         let urls: Vec<&str> = args.iter()
             .skip(1)
@@ -102,10 +112,10 @@ fn main() {
             .collect();
 
         if urls.is_empty() {
-            let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), None);
+            let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), bookmark_mgr.clone(), None);
         } else {
             for url in urls {
-                let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), Some(url));
+                let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), bookmark_mgr.clone(), Some(url));
             }
         }
     });
@@ -114,9 +124,14 @@ fn main() {
         let cfg = Rc::new(RefCell::new(Config::load()));
         let session_mgr = session::build_session_mgr();
         let history_mgr = Rc::new(RefCell::new(HistoryManager::new()));
+        let bookmark_mgr = Rc::new(RefCell::new(BookmarkManager::new()));
+        {
+            let cfg_ref = cfg.borrow();
+            linkding::spawn_sync(&cfg_ref.linkding_url, &cfg_ref.linkding_token);
+        }
         for file in files {
             let uri = file.uri();
-            let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), Some(&uri));
+            let _win = build_window(app, cfg.clone(), session_mgr.clone(), history_mgr.clone(), bookmark_mgr.clone(), Some(&uri));
         }
     });
 
@@ -138,7 +153,7 @@ fn main() {
     cef_browser::cef_shutdown();
 }
 
-const ALL_COMMANDS: [(&str, &str); 26] = [
+const ALL_COMMANDS: [(&str, &str); 29] = [
     ("duplicate", "Duplicate current window"),
     ("copy-address", "Copy current page URL"),
     ("downloads", "Show recent downloads"),
@@ -165,6 +180,9 @@ const ALL_COMMANDS: [(&str, &str); 26] = [
     ("chromium-del", "Remove domain from Chromium-engine list"),
     ("chromium-list", "Show all Chromium-engine domains"),
     ("open-chromium", "Open URL (or current page) in Chromium now"),
+    ("bookmark-add", "Bookmark current page (or given URL)"),
+    ("bookmark-del", "Remove a bookmark by URL"),
+    ("bookmarks", "List bookmarks"),
 ];
 
 /// Opens the settings overlay and records it in `settings_overlay`
@@ -206,6 +224,7 @@ fn build_window(
     cfg: Rc<RefCell<Config>>,
     session_mgr: Rc<RefCell<SessionManager>>,
     history_mgr: Rc<RefCell<HistoryManager>>,
+    bookmark_mgr: Rc<RefCell<BookmarkManager>>,
     initial_url: Option<&str>,
 ) -> adw::ApplicationWindow {
     let tm = Rc::new(RefCell::new(ThemeManager::new()));
@@ -381,12 +400,14 @@ fn build_window(
         let cfg_nw = cfg.clone();
         let session_mgr_nw = session_mgr.clone();
         let history_mgr_nw = history_mgr.clone();
+        let bookmark_mgr_nw = bookmark_mgr.clone();
         browser.setup_new_window_handler(move |url| {
             let _ = build_window(
                 &app_nw,
                 cfg_nw.clone(),
                 session_mgr_nw.clone(),
                 history_mgr_nw.clone(),
+                bookmark_mgr_nw.clone(),
                 Some(&url),
             );
         });
@@ -488,6 +509,7 @@ fn build_window(
     let overlay_clone = overlay.clone();
     let download_mgr_clone = download_mgr.clone();
     let history_mgr_clone = history_mgr.clone();
+    let bookmark_mgr_clone = bookmark_mgr.clone();
     let session_mgr_clone = session_mgr.clone();
     let compat_mgr_clone = compat_mgr.clone();
 
@@ -866,8 +888,8 @@ fn build_window(
                     let all_cmd_names: Vec<&str> = ALL_COMMANDS.iter().map(|(n, _)| *n).collect();
 
                     rebuild_cmd_list(&cmd_list_widget, &all_cmd_names, -1);
-                    let recent = history_mgr_clone.borrow().recent(20);
-                    rebuild_hist_list(&hist_list_widget, &recent, -1);
+                    let initial = open_candidates(&history_mgr_clone, &bookmark_mgr_clone, "", 20);
+                    rebuild_hist_list(&hist_list_widget, &initial, -1);
 
                     let wv_for_cmd = browser_ref.clone();
                     let browser_cmd = browser_ref.clone();
@@ -881,11 +903,13 @@ fn build_window(
                     let download_mgr_cmd = download_mgr_clone.clone();
                     let session_mgr_cmd = session_mgr_clone.clone();
                     let history_mgr_cmd = history_mgr_clone.clone();
+                    let bookmark_mgr_cmd = bookmark_mgr_clone.clone();
                     let tm_cmd = tm.clone();
                     let compat_mgr_cmd = compat_mgr_clone.clone();
                     let cef_domains_cmd = cef_domains_mgr.clone();
                     let noctalia_provider_cmd = noctalia_provider.clone();
                     let history_mgr_changed = history_mgr_clone.clone();
+                    let bookmark_mgr_changed = bookmark_mgr_clone.clone();
                     let entry_state = state.clone();
                     let entry_cmd_list = cmd_list_widget.clone();
                     let entry_hist_list = hist_list_widget.clone();
@@ -911,12 +935,15 @@ fn build_window(
                             let filtered = fuzzy::filter(&all_cmd_names.iter().copied().collect::<Vec<_>>(), cmd_part, 50);
                             let filtered_refs: Vec<&str> = filtered.into_iter().collect();
                             rebuild_cmd_list(&entry_cmd_list, &filtered_refs, -1);
-                            let recent = history_mgr_changed.borrow().recent(20);
+                            let recent = open_candidates(&history_mgr_changed, &bookmark_mgr_changed, "", 20);
                             rebuild_hist_list(&entry_hist_list, &recent, -1);
                         } else if command::is_url_command(cmd_part) {
                             st.active = OverlaySection::History;
                             rebuild_cmd_list(&entry_cmd_list, &[cmd_part], -1);
-                            let filtered = history_mgr_changed.borrow().fuzzy(arg_part, 50);
+                            // The `open` family fuzzy-matches history ∪
+                            // bookmarks, bookmarks boosted — see
+                            // bookmarks::merge_open_candidates.
+                            let filtered = open_candidates(&history_mgr_changed, &bookmark_mgr_changed, arg_part, 50);
                             rebuild_hist_list(&entry_hist_list, &filtered, -1);
                         } else {
                             st.active = OverlaySection::Command;
@@ -927,7 +954,7 @@ fn build_window(
                             );
                             let filtered_refs: Vec<&str> = filtered.into_iter().collect();
                             rebuild_cmd_list(&entry_cmd_list, &filtered_refs, -1);
-                            let recent = history_mgr_changed.borrow().recent(20);
+                            let recent = open_candidates(&history_mgr_changed, &bookmark_mgr_changed, "", 20);
                             rebuild_hist_list(&entry_hist_list, &recent, -1);
                         }
                     });
@@ -1005,7 +1032,7 @@ fn build_window(
                                 command::Command::Reload => wv_for_cmd.reload(),
                                 command::Command::Duplicate => {
                                     let url = wv_for_cmd.get_url();
-                                    let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), Some(&url));
+                                    let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), bookmark_mgr_cmd.clone(), Some(&url));
                                 }
                                 command::Command::CopyAddress => {
                                     let url = wv_for_cmd.get_url();
@@ -1023,7 +1050,7 @@ fn build_window(
                                     open_settings(&overlay_cmd, cfg_cmd.clone(), &browser_cmd, &settings_overlay_cmd);
                                 }
                                 command::Command::NewWindowOpen(url) => {
-                                    let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), Some(&url));
+                                    let _ = build_window(&app_for_cmd, cfg_cmd.clone(), session_mgr_cmd.clone(), history_mgr_cmd.clone(), bookmark_mgr_cmd.clone(), Some(&url));
                                 }
                                 command::Command::SetDefaultBrowser => {
                                     match ensure_local_desktop_file() {
@@ -1113,6 +1140,59 @@ fn build_window(
                                 command::Command::DeleteHistory(url) => {
                                     history_mgr_cmd.borrow_mut().delete(&url);
                                     eprintln!("Deleted {} from history", url);
+                                }
+                                command::Command::BookmarkAdd(url) => {
+                                    let current_url = wv_for_cmd.get_url();
+                                    let target = url.unwrap_or_else(|| current_url.clone());
+                                    if target.is_empty() {
+                                        eprintln!("[bookmark] No page to bookmark");
+                                    } else {
+                                        // Bookmarking the page we're on
+                                        // captures its real title; an
+                                        // explicit URL is stored bare
+                                        // (the title fills in from
+                                        // history/Linkding later).
+                                        let title = if target == current_url {
+                                            wv_for_cmd.get_title()
+                                        } else {
+                                            String::new()
+                                        };
+                                        bookmark_mgr_cmd.borrow_mut().add(&target, &title, &[]);
+                                        eprintln!("[bookmark] Added: {}", target);
+                                        let cfg_ref = cfg_cmd.borrow();
+                                        linkding::spawn_sync(&cfg_ref.linkding_url, &cfg_ref.linkding_token);
+                                    }
+                                }
+                                command::Command::BookmarkDel(url) => {
+                                    // Look the bookmark up first: if it
+                                    // was synced, its Linkding id is
+                                    // needed for the remote delete.
+                                    let existing = bookmark_mgr_cmd.borrow().get(&url);
+                                    if bookmark_mgr_cmd.borrow_mut().delete(&url) {
+                                        eprintln!("[bookmark] Removed: {}", url);
+                                        let cfg_ref = cfg_cmd.borrow();
+                                        linkding::spawn_sync_after_delete(
+                                            &cfg_ref.linkding_url,
+                                            &cfg_ref.linkding_token,
+                                            existing.and_then(|b| b.linkding_id),
+                                        );
+                                    } else {
+                                        eprintln!("[bookmark] Not bookmarked: {}", url);
+                                    }
+                                }
+                                command::Command::Bookmarks => {
+                                    let all = bookmark_mgr_cmd.borrow().all();
+                                    if all.is_empty() {
+                                        eprintln!("[bookmarks] No bookmarks yet — :bookmark-add saves the current page");
+                                    } else {
+                                        for b in &all {
+                                            if b.title.is_empty() {
+                                                eprintln!("[bookmark] {}", b.url);
+                                            } else {
+                                                eprintln!("[bookmark] {} — {}", b.url, b.title);
+                                            }
+                                        }
+                                    }
                                 }
                                 command::Command::ReloadTheme => {
                                     tm_cmd.borrow_mut().load();
@@ -1381,7 +1461,7 @@ fn build_window(
                 }
                 "duplicate" => {
                     let url = browser_ref.get_url();
-                    let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), Some(&url));
+                    let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), bookmark_mgr_clone.clone(), Some(&url));
                     return glib::Propagation::Stop;
                 }
                 "new-window" => {
@@ -1389,7 +1469,7 @@ fn build_window(
                     // falls back to cfg.home_page when no URL is
                     // given) — same window-creation path "duplicate"
                     // uses, minus the current page's URL.
-                    let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), None);
+                    let _ = build_window(&app_clone, cfg_clone.clone(), session_mgr_clone.clone(), history_mgr_clone.clone(), bookmark_mgr_clone.clone(), None);
                     return glib::Propagation::Stop;
                 }
                 "back" => {
@@ -1449,17 +1529,41 @@ fn rebuild_cmd_list(list: &ListBox, items: &[&str], selected: i32) {
     }
 }
 
-fn rebuild_hist_list(list: &ListBox, items: &[history::HistoryItem], selected: i32) {
+/// The `open` command's candidate list: history ∪ bookmarks for
+/// `query`, merged and ranked by bookmarks::merge_open_candidates.
+/// An empty query yields bookmarks first, then recent history (the
+/// history store's fuzzy() falls back to recency for empty input).
+fn open_candidates(
+    history_mgr: &Rc<RefCell<HistoryManager>>,
+    bookmark_mgr: &Rc<RefCell<BookmarkManager>>,
+    query: &str,
+    limit: usize,
+) -> Vec<bookmarks::OpenCandidate> {
+    let hist = history_mgr.borrow().fuzzy(query, limit);
+    let bms = bookmark_mgr.borrow().all();
+    bookmarks::merge_open_candidates(query, hist, bms, limit)
+}
+
+fn rebuild_hist_list(list: &ListBox, items: &[bookmarks::OpenCandidate], selected: i32) {
     while let Some(c) = list.first_child() {
         list.remove(&c);
     }
     for (idx, item) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        // Row layout: [marker][title/url stack]. The marker label is
+        // always present (empty for plain history) so
+        // hist_url_at_index can navigate a fixed structure; it shows
+        // ★ for bookmarks, which are also boosted in the ranking.
+        let h = GtkBox::new(Orientation::Horizontal, 6);
+        h.set_margin_top(3);
+        h.set_margin_bottom(3);
+        h.set_margin_start(8);
+        h.set_margin_end(8);
+        let marker_lbl = Label::new(Some(if item.is_bookmark { "★" } else { "" }));
+        marker_lbl.add_css_class("command-help");
+        marker_lbl.set_valign(Align::Start);
+        h.append(&marker_lbl);
         let v = GtkBox::new(Orientation::Vertical, 2);
-        v.set_margin_top(3);
-        v.set_margin_bottom(3);
-        v.set_margin_start(8);
-        v.set_margin_end(8);
         let title = if item.title.is_empty() { &item.url } else { &item.title };
         let title_lbl = Label::new(Some(title));
         title_lbl.add_css_class("command-row-small");
@@ -1471,7 +1575,8 @@ fn rebuild_hist_list(list: &ListBox, items: &[history::HistoryItem], selected: i
             url_lbl.set_halign(Align::Start);
             v.append(&url_lbl);
         }
-        row.set_child(Some(&v));
+        h.append(&v);
+        row.set_child(Some(&h));
         if idx as i32 == selected {
             row.add_css_class("command-selected");
         }
@@ -1527,7 +1632,13 @@ fn cmd_name_at_index(list: &ListBox, idx: i32) -> Option<String> {
 fn hist_url_at_index(list: &ListBox, idx: i32) -> Option<String> {
     let row = list.row_at_index(idx)?;
     let child = row.child()?;
-    let vbox = child.downcast_ref::<GtkBox>()?;
+    let hbox = child.downcast_ref::<GtkBox>()?;
+    // Row layout is [marker label][title/url vbox] — see
+    // rebuild_hist_list. The URL lives in the vbox: in its second
+    // label when one exists, else in the title label itself.
+    let marker = hbox.first_child()?;
+    let vbox_widget = marker.next_sibling()?;
+    let vbox = vbox_widget.downcast_ref::<GtkBox>()?;
     let first_widget = vbox.first_child()?;
     let first_lbl = first_widget.downcast_ref::<Label>()?;
     if let Some(second_widget) = first_lbl.next_sibling() {
