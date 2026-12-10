@@ -155,12 +155,60 @@ jobs:
           # keeps the bump push from retriggering this workflow.
           git add Cargo.toml Cargo.lock
           git commit -m "Bump crate version to $NEW_TAG [skip ci]" || echo "crate version already in sync"
-          git push origin HEAD:main
 
-          git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
-          git push origin "$NEW_TAG"
+          # main may have moved while this run was building —
+          # including by an earlier attempt of this very step
+          # pushing the same bump (a re-run then died on a
+          # non-fast-forward push: run 47994583827 attempt 2).
+          # Rebase the bump onto the current remote main
+          # immediately before pushing, with bounded retries, so
+          # a concurrent landing cannot fail the release. If the
+          # bump is already on main, the rebase drops the
+          # duplicate commit and the push becomes a no-op.
+          bump_pushed=false
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              sleep 5
+              continue
+            fi
+            if git push origin HEAD:main; then
+              bump_pushed=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$bump_pushed" != "true" ]; then
+            echo "ERROR: could not push the crate-version bump after 3 attempts"
+            exit 1
+          fi
 
-          gh release create "$NEW_TAG" "$BINARY" --title "$NEW_TAG" --notes ""
+          # Tag the commit that was just pushed. Tolerate a tag
+          # that already exists on the remote (earlier attempt),
+          # and retry the tag push: run 47994583827 attempt 1
+          # died on a one-off remote rejection of the tag push
+          # after the bump had already landed.
+          if git ls-remote --exit-code --tags origin "refs/tags/$NEW_TAG" >/dev/null 2>&1; then
+            echo "Tag $NEW_TAG already exists on the remote"
+          else
+            git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
+            tag_pushed=false
+            for attempt in 1 2 3; do
+              if git push origin "$NEW_TAG"; then
+                tag_pushed=true
+                break
+              fi
+              sleep 5
+            done
+            if [ "$tag_pushed" != "true" ]; then
+              echo "ERROR: could not push tag $NEW_TAG after 3 attempts"
+              exit 1
+            fi
+          fi
+
+          gh release create "$NEW_TAG" "$BINARY" --title "$NEW_TAG" --notes "" \
+            || gh release upload "$NEW_TAG" "$BINARY" --clobber
 
           echo "sha256=$SHA256" >> $GITHUB_OUTPUT
           echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
