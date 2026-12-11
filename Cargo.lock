@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "iron"
-version = "0.0.302"
+version = "0.0.303"
 dependencies = [
  "cef",
  "dirs",
