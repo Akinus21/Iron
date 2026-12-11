@@ -227,6 +227,14 @@ pub fn rank_picker_items(items: &[PickerItem], query: &str, limit: usize) -> Vec
     scored.into_iter().map(|(_, i)| i).take(limit).collect()
 }
 
+/// The original-list index Enter should pick, given the visible
+/// (ranked) rows and the highlighted row. None when nothing is
+/// visible; a stale highlight past the end also picks nothing
+/// rather than guessing.
+pub fn chosen_picker_index(visible: &[usize], selected: i32) -> Option<usize> {
+    visible.get(selected.max(0) as usize).copied()
+}
+
 /// A keyboard-first fuzzy picker in Iron's command-palette style:
 /// type to filter, arrows to move, Enter to pick, Escape to walk
 /// away. `on_pick` receives the index into `items`.
@@ -334,6 +342,42 @@ pub fn show_picker<P, X>(
         Rc::new(RefCell::new(Some(Box::new(on_pick))));
     let on_cancel = once(on_cancel);
 
+    // Picking the highlighted row, shared by the two ways Enter
+    // can arrive (see connect_activate below). The on_pick slot
+    // is taken on first use, so even if both somehow fire for one
+    // keypress, the callback runs exactly once.
+    let pick_highlighted: Rc<dyn Fn()> = {
+        let full = full.clone();
+        let visible = visible.clone();
+        let selected = selected.clone();
+        let on_pick = on_pick.clone();
+        Rc::new(move || {
+            if let Some(idx) = chosen_picker_index(&visible.borrow(), selected.get()) {
+                full.unparent();
+                if let Some(f) = on_pick.borrow_mut().take() {
+                    f(idx);
+                }
+            }
+        })
+    };
+
+    // Enter MUST come through the Entry's "activate" signal, not
+    // the key controller below. A GtkEntry's internal GtkText
+    // holds the real focus and consumes Return/KP_Enter itself,
+    // turning it into "activate" — a bubble-phase
+    // EventControllerKey on the Entry never sees the keypress at
+    // all. That was the v0.0.302 autofill bug, live on Gabriel's
+    // machine: arrows and Escape (which GtkText does not
+    // consume) reached the controller fine, Enter did nothing.
+    // The command palette and find bar already knew this; both
+    // execute on connect_activate. The Return arm in the key
+    // controller stays only as a fallback for focus states where
+    // the text child is not the target.
+    {
+        let pick = pick_highlighted.clone();
+        entry.connect_activate(move |_| pick());
+    }
+
     let keys = EventControllerKey::new();
     {
         let full = full.clone();
@@ -341,6 +385,7 @@ pub fn show_picker<P, X>(
         let scroll = scroll.clone();
         let visible = visible.clone();
         let selected = selected.clone();
+        let pick_highlighted = pick_highlighted.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
             let count = visible.borrow().len() as i32;
             let highlight = |sel: i32| {
@@ -389,17 +434,11 @@ pub fn show_picker<P, X>(
                     highlight(sel);
                     glib::Propagation::Stop
                 }
+                // Fallback only: with the Entry focused, GtkText
+                // consumes Return and "activate" (above) does
+                // the picking before this controller could run.
                 gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
-                    let chosen = visible
-                        .borrow()
-                        .get(selected.get().max(0) as usize)
-                        .copied();
-                    if let Some(idx) = chosen {
-                        full.unparent();
-                        if let Some(f) = on_pick.borrow_mut().take() {
-                            f(idx);
-                        }
-                    }
+                    pick_highlighted();
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -446,6 +485,18 @@ mod tests {
             item("gamma", false),
         ];
         assert_eq!(rank_picker_items(&items, "", 10), vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn picker_enter_picks_highlighted_original_index() {
+        // Ranked rows are indices into the caller's list; Enter
+        // must hand back the original index, not the row number.
+        let visible = vec![4, 1, 7];
+        assert_eq!(chosen_picker_index(&visible, 0), Some(4));
+        assert_eq!(chosen_picker_index(&visible, 2), Some(7));
+        assert_eq!(chosen_picker_index(&visible, -1), Some(4));
+        assert_eq!(chosen_picker_index(&visible, 3), None);
+        assert_eq!(chosen_picker_index(&[], 0), None);
     }
 
     #[test]
