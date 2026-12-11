@@ -1,4 +1,6 @@
 #![allow(dead_code, unused_imports)]
+pub mod autofill;
+pub mod autofill_ui;
 pub mod bookmarks;
 pub mod cac;
 #[cfg(feature = "cef")]
@@ -14,6 +16,7 @@ pub mod find;
 pub mod fuzzy;
 pub mod hints;
 pub mod history;
+pub mod host;
 pub mod input_mode;
 pub mod linkding;
 pub mod noctalia;
@@ -153,7 +156,7 @@ fn main() {
     cef_browser::cef_shutdown();
 }
 
-const ALL_COMMANDS: [(&str, &str); 29] = [
+const ALL_COMMANDS: [(&str, &str); 31] = [
     ("duplicate", "Duplicate current window"),
     ("copy-address", "Copy current page URL"),
     ("downloads", "Show recent downloads"),
@@ -183,6 +186,8 @@ const ALL_COMMANDS: [(&str, &str); 29] = [
     ("bookmark-add", "Bookmark current page (or given URL)"),
     ("bookmark-del", "Remove a bookmark by URL"),
     ("bookmarks", "List bookmarks"),
+    ("login", "Fill a 1Password login on this page (Ctrl+backslash)"),
+    ("totp", "Fill a 1Password one-time code on this page"),
 ];
 
 /// Opens the settings overlay and records it in `settings_overlay`
@@ -1016,6 +1021,10 @@ fn build_window(
                         let text = e.text().to_string();
                         let compat = compat_mgr_cmd.clone();
                         let input = CommandInput::new(&text);
+                        // Set when the command opens its own overlay
+                        // (the 1Password picker) so the focus reclaim
+                        // below does not steal the keyboard from it.
+                        let mut overlay_owns_focus = false;
                         if let Some(cmd) = input.parse() {
                             match cmd {
                                 command::Command::Open(url) => {
@@ -1254,6 +1263,20 @@ fn build_window(
                                         crate::chromium::open_external_chromium(&target);
                                     }
                                 }
+                                command::Command::Login => {
+                                    overlay_owns_focus = true;
+                                    if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
+                                        bar.unparent();
+                                    }
+                                    autofill_ui::start(&overlay_cmd, browser_cmd.clone(), cfg_cmd.clone(), autofill_ui::FillMode::Login);
+                                }
+                                command::Command::Totp => {
+                                    overlay_owns_focus = true;
+                                    if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
+                                        bar.unparent();
+                                    }
+                                    autofill_ui::start(&overlay_cmd, browser_cmd.clone(), cfg_cmd.clone(), autofill_ui::FillMode::TotpOnly);
+                                }
                             }
                         }
                         if let Some(bar) = cmd_overlay_c.borrow_mut().take() {
@@ -1266,7 +1289,7 @@ fn build_window(
                         // call was overriding that grab right back to
                         // the webview a moment later, breaking typing
                         // in either overlay's fields.
-                        if settings_overlay_cmd.borrow().is_none() && history_overlay_cmd.borrow().is_none() {
+                        if !overlay_owns_focus && settings_overlay_cmd.borrow().is_none() && history_overlay_cmd.borrow().is_none() {
                             wv_for_cmd.grab_focus();
                         }
                     });
@@ -1453,6 +1476,14 @@ fn build_window(
                 }
                 "settings" => {
                     open_settings(&overlay_clone, cfg_clone.clone(), &browser_ref, &settings_overlay_clone);
+                    return glib::Propagation::Stop;
+                }
+                "login" => {
+                    autofill_ui::start(&overlay_clone, browser_ref.clone(), cfg_clone.clone(), autofill_ui::FillMode::Login);
+                    return glib::Propagation::Stop;
+                }
+                "totp" => {
+                    autofill_ui::start(&overlay_clone, browser_ref.clone(), cfg_clone.clone(), autofill_ui::FillMode::TotpOnly);
                     return glib::Propagation::Stop;
                 }
                 "reload" => {

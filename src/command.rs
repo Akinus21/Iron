@@ -35,6 +35,12 @@ pub enum Command {
     ChromiumDel(String),
     ChromiumList,
     OpenChromium(Option<String>),
+    /// Pick a 1Password login and fill this page (explicit action
+    /// only; see autofill.rs). Optional text pre-filters nothing
+    /// today — the picker opens with the current site first.
+    Login,
+    /// Same picker, one-time code only.
+    Totp,
 }
 
 /// Commands that accept a URL as their first argument.
@@ -145,6 +151,8 @@ impl CommandInput {
                 }
             }
             "bookmarks" | "bm" => Some(Command::Bookmarks),
+            "login" | "fill" | "1p" => Some(Command::Login),
+            "totp" | "otp" => Some(Command::Totp),
             "reload-theme" | "rt" => Some(Command::ReloadTheme),
             "compat-add" | "ca" => {
                 let after = self.raw.strip_prefix("compat-add").unwrap_or("").trim();
@@ -476,6 +484,15 @@ mod tests {
     }
 
     // --- parse: edge cases ---
+
+    #[test]
+    fn parse_login_and_totp_commands() {
+        assert!(matches!(CommandInput::new("login").parse(), Some(Command::Login)));
+        assert!(matches!(CommandInput::new(":login").parse(), Some(Command::Login)));
+        assert!(matches!(CommandInput::new("fill").parse(), Some(Command::Login)));
+        assert!(matches!(CommandInput::new("totp").parse(), Some(Command::Totp)));
+        assert!(matches!(CommandInput::new("otp").parse(), Some(Command::Totp)));
+    }
 
     #[test]
     fn parse_empty_string_returns_none() {

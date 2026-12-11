@@ -88,6 +88,13 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
+      # Unit tests gate the release. They cover the parts a
+      # compile cannot vouch for: autofill origin matching and
+      # op JSON parsing (mock shim, never a real vault), command
+      # parsing, config merging, sync reconciliation.
+      - name: Test
+        run: cargo test --no-default-features 2>&1 | tee test.log
+
       - name: Build (release)
         run: |
           # Force rebuild by removing any cached iron binary

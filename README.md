@@ -56,6 +56,7 @@ brew install Akinus21/homebrew-tap/iron
 - [x] SQLite browsing history — auto-tracked on page load, fuzzy-searchable in overlay, `:history` / `:hist` overlay, `:clear-history` / `:ch`, `:delete-history URL` / `:dh URL`
 - [x] Bookmarks — SQLite store, `:bookmark-add` / `:bookmark-del` / `:bookmarks`, included (and boosted) in the `:open` fuzzy matches, optional sync with a self-hosted Linkding instance — see "Bookmarks and Linkding sync" below
 - [x] Settings overlay (`:settings` / `:set`) — fullscreen overlay with keybinding editor, no modal window
+- [x] 1Password autofill — `:login` / `:totp` / `Ctrl+\`, explicit action only, native picker, origin-checked — see "1Password autofill" below
 
 ### ToDo
 - [x] Download manager — intercept WebKit downloads, auto-save to XDG_DOWNLOAD_DIR, uniquify filenames, Gio desktop notification, `xdg-open` folder action
@@ -108,6 +109,45 @@ source of truth. One known limitation: deleting a bookmark locally
 attempts an immediate remote delete, but if that attempt fails
 (e.g. you're offline), the next sync pulls the bookmark back. There
 are no deletion tombstones.
+
+## 1Password autofill
+
+WebKitGTK has no WebExtension API, so there is no 1Password
+extension to install. Instead Iron talks to the
+[1Password CLI](https://developer.1password.com/docs/cli/) (`op`)
+directly, and the vault stays 1Password's problem — Iron stores
+no credential anywhere.
+
+Setup is one step: install `op` and sign in once in a terminal
+(`op signin`), or turn on desktop app integration in the
+1Password app so the CLI unlocks with it. Settings shows whether
+Iron can find the CLI.
+
+- `:login` (or `Ctrl+\`, 1Password's own shortcut) — pick a login
+  in a native fuzzy picker, current site first, and fill this
+  page. Username, password, and a one-time code when the page
+  asks for one.
+- `:totp` — the same picker, one-time code only. The password is
+  not even fetched.
+
+The rules, all of them load-bearing: nothing runs on page load and
+nothing fills without the explicit command and pick; only item
+metadata is ever listed (cached in memory for five minutes), and
+the secret for exactly one chosen item is fetched at fill time
+and dropped; the page's live committed URI is re-checked after
+the picker and again before injection, HTTPS only (plain HTTP
+only on loopback); the registrable domain must match a saved URL
+or you confirm a warning naming both sites; main frame only, so
+logins inside embedded frames are not filled yet; forms are never
+auto-submitted. Multi-step logins work by running `:login` again
+on the password page. Saving new logins, split one-digit code
+boxes, CEF tabs, and passkeys are not in phase 1.
+
+Config: `onepassword_enabled` (default true) and
+`onepassword_op_path` (blank = `op` on PATH) in `config.toml`,
+both also in Settings. The `login` and `totp` actions can be
+rebound like any other binding. Autofill is trusted core and
+will never be extension-reachable — see `docs/extensions-seams.md`.
 
 ## Chromium fallback for sites WebKit can't handle
 

@@ -57,6 +57,17 @@ pub struct Config {
     pub linkding_url: String,
     #[serde(default)]
     pub linkding_token: String,
+    /// 1Password autofill (see src/autofill.rs). On by default,
+    /// but it does nothing at all until the user invokes :login,
+    /// :totp, or the login keybinding — and nothing then either
+    /// unless the `op` CLI is installed and signed in. No vault
+    /// data of any kind is stored in this file.
+    #[serde(default = "default_true")]
+    pub onepassword_enabled: bool,
+    /// Override for the 1Password CLI binary (empty = `op` on
+    /// PATH). Also how tests point Iron at a mock shim.
+    #[serde(default)]
+    pub onepassword_op_path: String,
 }
 
 fn default_true() -> bool {
@@ -364,6 +375,16 @@ impl Default for Config {
                         modifier: vec!["ctrl".to_string()],
                         action: "insert".to_string(),
                     },
+                    // Ctrl+\\ is 1Password's own fill shortcut in
+                    // the browsers it supports; Iron keeps the
+                    // muscle memory. Explicit action only — this
+                    // key is the whole trigger, nothing autofills
+                    // on page load.
+                    KeyBinding {
+                        key: "\\".to_string(),
+                        modifier: vec!["ctrl".to_string()],
+                        action: "login".to_string(),
+                    },
                     // --- Page navigation / scrolling ---
                     // Plain Home/End/PageUp/PageDown are the common
                     // convention; Ctrl+Home/Ctrl+End are included as
@@ -410,6 +431,8 @@ impl Default for Config {
             color_scheme_mode: ColorSchemeMode::default(),
             linkding_url: String::new(),
             linkding_token: String::new(),
+            onepassword_enabled: true,
+            onepassword_op_path: String::new(),
         }
     }
 }

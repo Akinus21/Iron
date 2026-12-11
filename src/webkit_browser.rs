@@ -102,7 +102,18 @@ impl WebKitBrowserWrapper {
     }
 
     pub fn get_url(&self) -> String {
-        self.url.borrow().clone()
+        // The WebView's own committed URI, not the cached string:
+        // the cache only moves on load_uri, so after a link click,
+        // redirect, or SPA navigation it names a page the user
+        // left minutes ago. That was merely wrong for duplicate /
+        // bookmark-add; for autofill's origin check it would have
+        // been a credential filled against the wrong site. The
+        // cache remains only as the pre-first-commit fallback.
+        self.web_view
+            .uri()
+            .map(|u| u.to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| self.url.borrow().clone())
     }
 
     pub fn get_title(&self) -> String {
@@ -174,6 +185,36 @@ impl WebKitBrowserWrapper {
 
     pub fn execute_js(&self, script: &str) {
         let _ = self.web_view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+    }
+
+    /// Evaluate JS in the main frame and deliver its string result
+    /// (scripts return JSON by convention) on the GTK thread.
+    /// `Err` carries WebKit's own message. This is the host seam a
+    /// future extension framework binds page scripting to; what a
+    /// caller puts in the script is the caller's trust decision
+    /// (autofill's credential injection is core-only, see
+    /// docs/extensions-seams.md).
+    pub fn execute_js_with_result<F: FnOnce(Result<String, String>) + 'static>(
+        &self,
+        script: &str,
+        done: F,
+    ) {
+        let done = std::cell::RefCell::new(Some(done));
+        let _ = self.web_view.evaluate_javascript(
+            script,
+            None,
+            None,
+            None::<&gio::Cancellable>,
+            move |result| {
+                let value = match result {
+                    Ok(v) => Ok(v.to_str().to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                if let Some(done) = done.borrow_mut().take() {
+                    done(value);
+                }
+            },
+        );
     }
 
     pub fn find(&self, _text: &str, _forward: bool, _case_sensitive: bool) {

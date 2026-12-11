@@ -275,6 +275,68 @@ pub fn show_settings_overlay(
     ld_token_row.append(&save_ld_btn);
     content.append(&ld_token_row);
 
+    // Section: 1Password Autofill
+    let op_title = Label::new(Some("1Password Autofill"));
+    op_title.add_css_class("title-2");
+    op_title.set_halign(Align::Start);
+    content.append(&op_title);
+
+    let op_desc = Label::new(Some("Fill logins from the 1Password CLI with :login, :totp, or Ctrl+backslash. Explicit action only — nothing fills on page load, and Iron stores no vault data. The CLI must be signed in once in a terminal (op signin) or use 1Password desktop app integration."));
+    op_desc.add_css_class("caption");
+    op_desc.set_halign(Align::Start);
+    op_desc.set_wrap(true);
+    op_desc.set_xalign(0.0);
+    content.append(&op_desc);
+
+    // Availability only: this runs `op --version`, never anything
+    // that touches the vault, and off the GTK thread.
+    let op_status = Label::new(Some("Checking for the 1Password CLI..."));
+    op_status.add_css_class("caption");
+    op_status.set_halign(Align::Start);
+    op_status.set_wrap(true);
+    op_status.set_xalign(0.0);
+    content.append(&op_status);
+    {
+        use crate::autofill::CredentialProvider;
+        let binary = config.borrow().onepassword_op_path.clone();
+        let label = op_status.clone();
+        crate::host::spawn_blocking(
+            move || crate::autofill::OnePasswordCli::new(&binary).status(),
+            move |text| label.set_text(&text),
+        );
+    }
+
+    let op_switch = gtk4::Switch::new();
+    op_switch.set_active(config.borrow().onepassword_enabled);
+    op_switch.set_halign(Align::Start);
+    op_switch.set_margin_top(8);
+    let config_op = config.clone();
+    op_switch.connect_active_notify(move |switch| {
+        let mut cfg = config_op.borrow_mut();
+        cfg.onepassword_enabled = switch.is_active();
+        let _ = cfg.save();
+    });
+    content.append(&op_switch);
+
+    let op_path_row = GtkBox::new(Orientation::Horizontal, 8);
+    op_path_row.set_margin_top(8);
+    let op_path_entry = Entry::new();
+    op_path_entry.set_hexpand(true);
+    op_path_entry.set_placeholder_text(Some("op binary path (blank = op on PATH)"));
+    op_path_entry.set_text(&config.borrow().onepassword_op_path);
+    let save_op_btn = Button::with_label("Save");
+    save_op_btn.add_css_class("suggested-action");
+    let config_op_path = config.clone();
+    let op_path_entry_c = op_path_entry.clone();
+    save_op_btn.connect_clicked(move |_btn| {
+        let mut cfg = config_op_path.borrow_mut();
+        cfg.onepassword_op_path = op_path_entry_c.text().to_string().trim().to_string();
+        let _ = cfg.save();
+    });
+    op_path_row.append(&op_path_entry);
+    op_path_row.append(&save_op_btn);
+    content.append(&op_path_row);
+
     // Section: Current keybindings
     let kb_title = Label::new(Some("Key Bindings"));
     kb_title.add_css_class("title-2");

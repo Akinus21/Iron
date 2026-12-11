@@ -146,6 +146,29 @@ impl Browser {
         }
     }
 
+    /// JS evaluation with a string result. WebKit only today: the
+    /// CEF wrapper's JS-exec is fire-and-forget, so a CEF tab gets
+    /// an honest error instead of a silent no-op (callers like
+    /// autofill surface it rather than pretending they ran).
+    pub fn execute_js_with_result<F: FnOnce(Result<String, String>) + 'static>(
+        &self,
+        script: &str,
+        done: F,
+    ) {
+        match self {
+            Browser::WebKit(w) => w.execute_js_with_result(script, done),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => done(Err(
+                "This is a Chromium-engine tab, and this feature works in WebKit tabs only for now."
+                    .to_string(),
+            )),
+        }
+    }
+
+    pub fn is_webkit(&self) -> bool {
+        self.as_webkit().is_some()
+    }
+
     /// `None` for a Cef-backed tab — WebKit-only concept.
     pub fn as_webkit(&self) -> Option<&WebKitBrowserWrapper> {
         match self {
