@@ -30,6 +30,12 @@
 //! - Main frame only. Cross-origin iframes are never filled (the
 //!   fill script runs in the top document and does not descend
 //!   into frames at all in phase 1).
+//! - A vault call needs the 1Password desktop app when desktop
+//!   app integration is on: `op` cannot authenticate without it,
+//!   so Iron launches the app first if it is not already running.
+//!   The launch is best-effort — a missing binary or a failed
+//!   spawn changes nothing, and `op`'s own classified error
+//!   still speaks. `status()` never launches anything.
 //! - Forms are never auto-submitted.
 
 use serde::Deserialize;
@@ -105,6 +111,7 @@ impl OnePasswordCli {
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
+        ensure_1password_app();
         run_with_timeout(&self.binary, args, OP_TIMEOUT)
     }
 
@@ -152,6 +159,81 @@ impl CredentialProvider for OnePasswordCli {
                 "1Password CLI not found (looked for '{}'). Install it and sign in once in a terminal: op signin",
                 self.binary
             ),
+        }
+    }
+}
+
+// --- 1Password desktop app -------------------------------------------
+//
+// `op` with desktop app integration authenticates through the
+// 1Password desktop app; with the app not running it cannot, and
+// the call surfaces as a hang or a generic failure. Vault calls
+// therefore make a best-effort attempt to have the app up first.
+// `status()` deliberately does not: it must not touch the vault,
+// and launching an app to answer `--version` would be a side
+// effect out of proportion to the question.
+
+/// The desktop app's process name, as it appears in
+/// `/proc/<pid>/comm` and as the binary is invoked.
+const ONEPASSWORD_APP_COMM: &str = "1password";
+
+/// Whether one comm value names the 1Password desktop app. The
+/// match is exact (after trimming the trailing newline /proc
+/// adds): a substring test would also fire on unrelated
+/// processes that merely contain the name.
+fn comm_is_1password_app(comm: &str) -> bool {
+    comm.trim() == ONEPASSWORD_APP_COMM
+}
+
+/// Whether the desktop app appears anywhere in an iterator of
+/// comm values, one per process.
+fn any_comm_is_1password_app<'a>(comms: impl Iterator<Item = &'a str>) -> bool {
+    comms.into_iter().any(comm_is_1password_app)
+}
+
+/// Whether the 1Password desktop app is running, by scanning
+/// /proc. Processes that vanish mid-scan or cannot be read are
+/// skipped; a scan that finds nothing simply reports "not
+/// running" and the caller falls through to launching.
+fn onepassword_app_running() -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let comms: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("comm")).ok())
+        .collect();
+    any_comm_is_1password_app(comms.iter().map(String::as_str))
+}
+
+/// Launch the 1Password desktop app if it is not already
+/// running, then wait briefly for it to appear. Best-effort by
+/// design: if the binary is missing or the spawn fails, return
+/// silently and let the `op` call proceed — its classified error
+/// is the right thing to show the user. Called once per vault
+/// call from `OnePasswordCli::run`, never from `status()`.
+fn ensure_1password_app() {
+    if onepassword_app_running() {
+        return;
+    }
+    // Detached: no stdio, and the child handle is dropped
+    // without waiting — the app outlives the call by design.
+    let spawned = Command::new(ONEPASSWORD_APP_COMM)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        return;
+    }
+    // The app needs a moment to open its IPC endpoint before
+    // `op` can authenticate against it. Poll briefly; if it
+    // never shows up, proceed anyway and let `op` speak.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(250));
+        if onepassword_app_running() {
+            return;
         }
     }
 }
@@ -993,6 +1075,27 @@ mod tests {
         let e = classify_op_error("[ERROR] account gabriel@x is not signed in");
         assert!(e.contains("op signin") && !e.contains("gabriel@x"), "{}", e);
         assert!(classify_op_error("vault is locked").contains("Unlock"));
+    }
+
+    #[test]
+    fn onepassword_app_detection_matches_exact_comm() {
+        assert!(comm_is_1password_app("1password"));
+        // /proc comm values arrive with a trailing newline.
+        assert!(comm_is_1password_app("1password\n"));
+        assert!(!comm_is_1password_app("1password-helper"));
+        assert!(!comm_is_1password_app("not-1password"));
+        assert!(!comm_is_1password_app(""));
+    }
+
+    #[test]
+    fn onepassword_app_detection_scans_process_lists() {
+        assert!(any_comm_is_1password_app(
+            ["bash", "iron", "1password"].into_iter()
+        ));
+        assert!(!any_comm_is_1password_app(
+            ["bash", "iron", "op"].into_iter()
+        ));
+        assert!(!any_comm_is_1password_app(std::iter::empty()));
     }
 
     #[test]
