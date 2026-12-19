@@ -224,6 +224,45 @@ struct OverlayState {
     hist_navigated: bool,
 }
 
+/// Interval between continuous-scroll steps while a page-scroll key
+/// is held.
+const PAGE_SCROLL_TICK_MS: u32 = 16;
+/// How long a page-scroll key must be held before the continuous
+/// phase starts. Roughly the standard key-repeat delay, so a tap
+/// never turns into a runaway scroll.
+const PAGE_SCROLL_HOLD_DELAY_MS: u32 = 350;
+
+/// Hold-to-scroll state for the scroll-page-up / scroll-page-down
+/// actions (PageUp/PageDown by default).
+///
+/// A tap is a single page scroll, driven directly by the key-press
+/// handler. While the key stays held, a glib timer armed by that
+/// first press takes over: after PAGE_SCROLL_HOLD_DELAY_MS it
+/// scrolls in small steps until the matching key release stops it.
+/// GTK key repeat delivers extra press events for a held key; the
+/// press handler recognises them (same key already recorded here)
+/// and swallows them, so the repeat stream can't double-drive the
+/// scroll alongside the timer.
+struct PageScrollHold {
+    /// The keyval currently held, if any.
+    key: Option<gdk::Key>,
+    /// Ticks elapsed since the hold was armed; the continuous phase
+    /// starts once the ticks cover the initial delay.
+    ticks: u32,
+    /// The repeating timer driving the continuous phase.
+    timer: Option<glib::SourceId>,
+}
+
+impl PageScrollHold {
+    fn stop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        self.key = None;
+        self.ticks = 0;
+    }
+}
+
 fn build_window(
     app: &adw::Application,
     cfg: Rc<RefCell<Config>>,
@@ -523,6 +562,17 @@ fn build_window(
     let cfg_watch = cfg.clone();
 
     let browser_watch = browser.clone();
+
+    // Hold-to-scroll state for PageUp/PageDown (see PageScrollHold).
+    // The press handler below owns one handle; the release handler
+    // connected after it owns the other.
+    let page_scroll_hold = Rc::new(RefCell::new(PageScrollHold {
+        key: None,
+        ticks: 0,
+        timer: None,
+    }));
+    let page_scroll_hold_release = page_scroll_hold.clone();
+
     let key_ctl = EventControllerKey::new();
     // CAPTURE phase (not the default Bubble/Target) is what makes this
     // work at all: it means this controller sees every keypress
@@ -718,16 +768,67 @@ fn build_window(
                     );
                     return glib::Propagation::Stop;
                 }
-                "scroll-page-up" => {
-                    browser_ref.execute_js(
-                        "window.scrollBy({ top: -window.innerHeight * 0.9, behavior: 'smooth' });",
+                "scroll-page-up" | "scroll-page-down" => {
+                    let down = binding.action == "scroll-page-down";
+                    // GTK key repeat: holding the key delivers a
+                    // stream of extra press events. If this press is
+                    // a repeat of the key already being held, the
+                    // hold timer armed by the first press owns the
+                    // scrolling — swallow the repeat so the two can't
+                    // double-drive it.
+                    if page_scroll_hold.borrow().key == Some(keyval) {
+                        return glib::Propagation::Stop;
+                    }
+                    // Fresh press (or the other scroll key taking
+                    // over mid-hold): reset any prior hold, do the
+                    // single page scroll a tap means, then arm the
+                    // hold timer in case the key stays down.
+                    page_scroll_hold.borrow_mut().stop();
+                    browser_ref.execute_js(if down {
+                        "window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });"
+                    } else {
+                        "window.scrollBy({ top: -window.innerHeight * 0.9, behavior: 'smooth' });"
+                    });
+                    let hold = page_scroll_hold.clone();
+                    let tick_browser = browser.clone();
+                    let tick_window = window_clone.clone();
+                    let timer = glib::timeout_add_local(
+                        std::time::Duration::from_millis(u64::from(PAGE_SCROLL_TICK_MS)),
+                        move || {
+                            // Scroll only while the webview still
+                            // holds focus — the same gate the press
+                            // handler applies. If focus moved on,
+                            // idle until the key release stops the
+                            // timer.
+                            let focused_is_webview =
+                                gtk4::prelude::RootExt::focus(&tick_window)
+                                    .map(|w| w == *tick_browser.widget())
+                                    .unwrap_or(false);
+                            if focused_is_webview {
+                                let ticks = {
+                                    let mut hold = hold.borrow_mut();
+                                    hold.ticks += 1;
+                                    hold.ticks
+                                };
+                                // Small instant steps at tick rate
+                                // read as one continuous scroll;
+                                // 'smooth' here would restart an
+                                // animation on every tick and stutter.
+                                if ticks * PAGE_SCROLL_TICK_MS >= PAGE_SCROLL_HOLD_DELAY_MS {
+                                    tick_browser.execute_js(if down {
+                                        "window.scrollBy({ top: window.innerHeight * 0.03, behavior: 'auto' });"
+                                    } else {
+                                        "window.scrollBy({ top: -window.innerHeight * 0.03, behavior: 'auto' });"
+                                    });
+                                }
+                            }
+                            glib::ControlFlow::Continue
+                        },
                     );
-                    return glib::Propagation::Stop;
-                }
-                "scroll-page-down" => {
-                    browser_ref.execute_js(
-                        "window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });",
-                    );
+                    let mut hold = page_scroll_hold.borrow_mut();
+                    hold.key = Some(keyval);
+                    hold.ticks = 0;
+                    hold.timer = Some(timer);
                     return glib::Propagation::Stop;
                 }
                 "command" => {
@@ -1516,6 +1617,14 @@ fn build_window(
         }
 
         glib::Propagation::Proceed
+    });
+    // Releasing the held page-scroll key stops the continuous phase
+    // the press handler armed. Releases of any other key are ignored.
+    key_ctl.connect_key_released(move |_, keyval, _keycode, _modifier| {
+        let mut hold = page_scroll_hold_release.borrow_mut();
+        if hold.key == Some(keyval) {
+            hold.stop();
+        }
     });
     window.add_controller(key_ctl);
 
