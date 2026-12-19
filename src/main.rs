@@ -232,13 +232,88 @@ const PAGE_SCROLL_TICK_MS: u32 = 16;
 /// never turns into a runaway scroll.
 const PAGE_SCROLL_HOLD_DELAY_MS: u32 = 350;
 
+/// JS preamble shared by every scroll action: (re)installs
+/// `window.__ironResolveScrollTarget`, which finds the element that
+/// actually scrolls on the current page.
+///
+/// Scrolling the window is not enough: app-style pages (mail, chat,
+/// dashboards) lay out as a fixed shell that scrolls an inner panel
+/// instead, so `window.scrollBy` is a no-op there and the consumed
+/// keypress leaves the page unmoved. Resolution order: the document
+/// scroller when it can really scroll; else the nearest scrollable
+/// ancestor of the focused element; else the largest scrollable
+/// element from a bounded scan; else the document scroller as a
+/// last resort.
+const SCROLL_RESOLVE_JS: &str = r#"
+window.__ironResolveScrollTarget = function () {
+    function canScroll(el) {
+        return !!el && el.scrollHeight > el.clientHeight;
+    }
+    function overflowScrollable(el) {
+        var oy = window.getComputedStyle(el).overflowY;
+        return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+    }
+    var docScroller = document.scrollingElement || document.documentElement;
+    if (canScroll(docScroller)) {
+        return docScroller;
+    }
+    var el = document.activeElement;
+    while (el && el !== document.documentElement) {
+        if (canScroll(el) && overflowScrollable(el)) {
+            return el;
+        }
+        el = el.parentElement;
+    }
+    var best = null;
+    var bestHeight = 0;
+    var all = document.querySelectorAll('body, body *');
+    var limit = Math.min(all.length, 500);
+    for (var i = 0; i < limit; i++) {
+        var cand = all[i];
+        if (canScroll(cand) && overflowScrollable(cand) && cand.clientHeight > bestHeight) {
+            best = cand;
+            bestHeight = cand.clientHeight;
+        }
+    }
+    return best || docScroller;
+};
+"#;
+
+/// Builds a complete scroll-action script: the shared resolver
+/// preamble plus one action body.
+fn scroll_script(action: &str) -> String {
+    let mut script = String::with_capacity(SCROLL_RESOLVE_JS.len() + action.len());
+    script.push_str(SCROLL_RESOLVE_JS);
+    script.push_str(action);
+    script
+}
+
+/// Tap actions. Each resolves the real scroller, stashes it as
+/// `window.__ironScrollTarget` for the hold ticks, and scrolls it.
+/// A page-key tap moves a quarter of the target's visible height —
+/// Gabriel found a near-full page too much.
+const SCROLL_TOP_JS: &str = "(function () { var t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; t.scrollTo({ top: 0, behavior: 'smooth' }); })();";
+const SCROLL_BOTTOM_JS: &str = "(function () { var t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; t.scrollTo({ top: t.scrollHeight, behavior: 'smooth' }); })();";
+const SCROLL_PAGE_DOWN_JS: &str = "(function () { var t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; t.scrollBy({ top: t.clientHeight * 0.25, behavior: 'smooth' }); })();";
+const SCROLL_PAGE_UP_JS: &str = "(function () { var t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; t.scrollBy({ top: -t.clientHeight * 0.25, behavior: 'smooth' }); })();";
+
+/// Hold ticks: reuse the target stashed by the press, re-resolving
+/// only if it has left the document. Small instant steps at tick
+/// rate read as one continuous scroll; 'smooth' here would restart
+/// an animation on every tick and stutter. The step is 0.03 of the
+/// target's visible height per 16 ms tick, roughly two pages a
+/// second — unchanged from the window-scrolling version.
+const SCROLL_TICK_DOWN_JS: &str = "(function () { var t = window.__ironScrollTarget; if (!t || !document.contains(t)) { t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; } t.scrollBy({ top: t.clientHeight * 0.03, behavior: 'auto' }); })();";
+const SCROLL_TICK_UP_JS: &str = "(function () { var t = window.__ironScrollTarget; if (!t || !document.contains(t)) { t = window.__ironResolveScrollTarget(); window.__ironScrollTarget = t; } t.scrollBy({ top: -t.clientHeight * 0.03, behavior: 'auto' }); })();";
+
 /// Hold-to-scroll state for the scroll-page-up / scroll-page-down
 /// actions (PageUp/PageDown by default).
 ///
-/// A tap is a single page scroll, driven directly by the key-press
-/// handler. While the key stays held, a glib timer armed by that
-/// first press takes over: after PAGE_SCROLL_HOLD_DELAY_MS it
-/// scrolls in small steps until the matching key release stops it.
+/// A tap is a single quarter-page scroll, driven directly by the
+/// key-press handler. While the key stays held, a glib timer armed
+/// by that first press takes over: after PAGE_SCROLL_HOLD_DELAY_MS
+/// it scrolls in small steps until the matching key release stops
+/// it.
 /// GTK key repeat delivers extra press events for a held key; the
 /// press handler recognises them (same key already recorded here)
 /// and swallows them, so the repeat stream can't double-drive the
@@ -757,15 +832,11 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 "scroll-top" => {
-                    browser_ref.execute_js(
-                        "window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });",
-                    );
+                    browser_ref.execute_js(&scroll_script(SCROLL_TOP_JS));
                     return glib::Propagation::Stop;
                 }
                 "scroll-bottom" => {
-                    browser_ref.execute_js(
-                        "window.scrollTo({ top: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), left: 0, behavior: 'smooth' });",
-                    );
+                    browser_ref.execute_js(&scroll_script(SCROLL_BOTTOM_JS));
                     return glib::Propagation::Stop;
                 }
                 "scroll-page-up" | "scroll-page-down" => {
@@ -781,17 +852,22 @@ fn build_window(
                     }
                     // Fresh press (or the other scroll key taking
                     // over mid-hold): reset any prior hold, do the
-                    // single page scroll a tap means, then arm the
+                    // quarter-page scroll a tap means, then arm the
                     // hold timer in case the key stays down.
                     page_scroll_hold.borrow_mut().stop();
-                    browser_ref.execute_js(if down {
-                        "window.scrollBy({ top: window.innerHeight * 0.9, behavior: 'smooth' });"
+                    browser_ref.execute_js(&scroll_script(if down {
+                        SCROLL_PAGE_DOWN_JS
                     } else {
-                        "window.scrollBy({ top: -window.innerHeight * 0.9, behavior: 'smooth' });"
-                    });
+                        SCROLL_PAGE_UP_JS
+                    }));
                     let hold = page_scroll_hold.clone();
                     let tick_browser = browser.clone();
                     let tick_window = window_clone.clone();
+                    let tick_js = scroll_script(if down {
+                        SCROLL_TICK_DOWN_JS
+                    } else {
+                        SCROLL_TICK_UP_JS
+                    });
                     let timer = glib::timeout_add_local(
                         std::time::Duration::from_millis(u64::from(PAGE_SCROLL_TICK_MS)),
                         move || {
@@ -815,11 +891,7 @@ fn build_window(
                                 // 'smooth' here would restart an
                                 // animation on every tick and stutter.
                                 if ticks * PAGE_SCROLL_TICK_MS >= PAGE_SCROLL_HOLD_DELAY_MS {
-                                    tick_browser.execute_js(if down {
-                                        "window.scrollBy({ top: window.innerHeight * 0.03, behavior: 'auto' });"
-                                    } else {
-                                        "window.scrollBy({ top: -window.innerHeight * 0.03, behavior: 'auto' });"
-                                    });
+                                    tick_browser.execute_js(&tick_js);
                                 }
                             }
                             glib::ControlFlow::Continue
