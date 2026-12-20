@@ -204,10 +204,17 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
     // user installed this app deliberately; its notifications are
     // the point). Everything else keeps WebKit's default policy.
     webview.connect_permission_request(|_, request| {
-        if request
+        // Match on the runtime type name as well as the typed
+        // downcast: the request object is created by the system
+        // WebKit, whose registered class must be recognized even
+        // if the binding's wrapper differs.
+        let type_name = request.type_().name();
+        let is_notification = request
             .downcast_ref::<webkit6::NotificationPermissionRequest>()
             .is_some()
-        {
+            || type_name.contains("Notification");
+        eprintln!("[webapp-host] permission request: {type_name} (notification: {is_notification})");
+        if is_notification {
             request.allow();
             return true;
         }
