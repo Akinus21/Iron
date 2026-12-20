@@ -32,7 +32,6 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use gtk4::gdk;
-use gtk4::gdk::prelude::{TextureExt as _, TextureExtManual as _};
 use gtk4::glib::object::Cast;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -398,39 +397,33 @@ impl ksni::Tray for AppTray {
 }
 
 /// Decode an icon file to the ARGB32 pixmap the SNI spec wants.
+/// Goes through GdkPixbuf rather than GdkTexture: pixbuf pixels
+/// are straight (non-premultiplied) RGBA — exactly what the SNI
+/// spec wants after reordering — and the pixbuf API carries none
+/// of the gdk4 version-feature gates the pinned gtk4 leaves off.
 fn load_icon_pixmap(path: &std::path::Path) -> Option<ksni::Icon> {
-    // from_file is the ungated constructor (from_bytes /
-    // from_filename sit behind gdk4 version features the pinned
-    // gtk4 does not enable).
-    let texture = gdk::Texture::from_file(&gio::File::for_path(path)).ok()?;
-    let (w, h) = (texture.width(), texture.height());
+    let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    let (w, h) = (pixbuf.width(), pixbuf.height());
     if w <= 0 || h <= 0 {
         return None;
     }
-    let stride = (w * 4) as usize;
-    let mut rgba = vec![0u8; stride * h as usize];
-    texture.download(&mut rgba, stride);
-    let bgra = matches!(
-        texture.format(),
-        gdk::MemoryFormat::B8g8r8a8Premultiplied | gdk::MemoryFormat::B8g8r8a8
-    );
-    let mut data = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
-        let (mut r, mut g, mut b, a) = if bgra {
-            (px[2], px[1], px[0], px[3])
-        } else {
-            (px[0], px[1], px[2], px[3])
-        };
-        // File textures are premultiplied; SNI wants straight
-        // alpha. Fully opaque pixels (the common case for app
-        // icons) are unaffected.
-        if a > 0 && a < 255 {
-            let un = |c: u8| -> u8 { ((c as u32 * 255) / a as u32).min(255) as u8 };
-            r = un(r);
-            g = un(g);
-            b = un(b);
+    let channels = pixbuf.n_channels() as usize;
+    if channels < 3 {
+        return None;
+    }
+    let rowstride = pixbuf.rowstride() as usize;
+    // SAFETY: this pixbuf is locally owned and no other reference
+    // to its pixel data exists; the slice is only read, and only
+    // until the copy below is done.
+    let pixels = unsafe { pixbuf.pixels() };
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h as usize {
+        let row_start = y * rowstride;
+        let row = &pixels[row_start..row_start + w as usize * channels];
+        for px in row.chunks_exact(channels) {
+            let a = if channels >= 4 { px[3] } else { 255 };
+            data.extend_from_slice(&[a, px[0], px[1], px[2]]);
         }
-        data.extend_from_slice(&[a, r, g, b]);
     }
     Some(ksni::Icon {
         width: w,
