@@ -399,7 +399,10 @@ impl ksni::Tray for AppTray {
 
 /// Decode an icon file to the ARGB32 pixmap the SNI spec wants.
 fn load_icon_pixmap(path: &std::path::Path) -> Option<ksni::Icon> {
-    let texture = gdk::Texture::from_filename(path).ok()?;
+    // from_file is the ungated constructor (from_bytes /
+    // from_filename sit behind gdk4 version features the pinned
+    // gtk4 does not enable).
+    let texture = gdk::Texture::from_file(&gio::File::for_path(path)).ok()?;
     let (w, h) = (texture.width(), texture.height());
     if w <= 0 || h <= 0 {
         return None;
