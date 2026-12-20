@@ -100,7 +100,19 @@ pub fn run() -> ! {
         }
     };
 
-    let app = adw::Application::new(Some(&args.app_id), gio::ApplicationFlags::empty());
+    // HANDLES_COMMAND_LINE is load-bearing: with default flags,
+    // GApplication parses argv itself and dies with "Unknown
+    // option --app-profile" before activate ever fires. With the
+    // flag, argv arrives via the command-line signal instead
+    // (same pattern as the browser's application in main.rs).
+    let app = adw::Application::new(
+        Some(&args.app_id),
+        gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+    );
+    app.connect_command_line(|app, _cmdline| {
+        app.activate();
+        glib::ExitCode::SUCCESS
+    });
     let state: Rc<RefCell<Option<HostState>>> = Rc::new(RefCell::new(None));
 
     let args_rc = Rc::new(args);
