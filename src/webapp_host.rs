@@ -200,6 +200,19 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         webview.connect_show_notification(move |_, notification| notify.show(notification));
     }
 
+    // WebKitGTK never asks the embedder about notification
+    // permission until the context's initial permissions are
+    // initialized: without this, every origin is silently DENIED
+    // and the permission-request signal below never fires
+    // (verified in the field: requestPermission() -> "denied"
+    // with no signal). Initializing with two empty lists leaves
+    // every origin in the "ask" state.
+    if let Some(ctx) = webview.web_context() {
+        ctx.connect_initialize_notification_permissions(|ctx| {
+            ctx.initialize_notification_permissions(&[], &[]);
+        });
+    }
+
     // Notification permission is granted to installed apps (the
     // user installed this app deliberately; its notifications are
     // the point). Everything else keeps WebKit's default policy.
