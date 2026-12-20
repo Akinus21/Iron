@@ -49,6 +49,7 @@
 //! (a small, ~128px copy of the icon) for the tray pixmap; the
 //! full-size `icon` is the fallback.
 
+use gio::prelude::ApplicationExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

@@ -308,7 +308,7 @@ fn install_app_keys(window: &gtk4::ApplicationWindow, webview: &WebView, app: &a
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let webview = webview.clone();
     let app = app.clone();
-    let window = window.clone();
+    let window_for_keys = window.clone();
     keys.connect_key_pressed(move |_, keyval, _code, state| {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let alt = state.contains(gdk::ModifierType::ALT_MASK);
@@ -328,7 +328,7 @@ fn install_app_keys(window: &gtk4::ApplicationWindow, webview: &WebView, app: &a
             gdk::Key::w | gdk::Key::W if ctrl => {
                 // Same path as the window-manager close button, so
                 // tray mode applies identically.
-                window.close();
+                window_for_keys.close();
             }
             gdk::Key::q | gdk::Key::Q if ctrl => {
                 app.quit();
@@ -399,8 +399,7 @@ impl ksni::Tray for AppTray {
 
 /// Decode an icon file to the ARGB32 pixmap the SNI spec wants.
 fn load_icon_pixmap(path: &std::path::Path) -> Option<ksni::Icon> {
-    let bytes = std::fs::read(path).ok()?;
-    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok()?;
+    let texture = gdk::Texture::from_filename(path).ok()?;
     let (w, h) = (texture.width(), texture.height());
     if w <= 0 || h <= 0 {
         return None;
