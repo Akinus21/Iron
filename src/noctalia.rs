@@ -55,6 +55,15 @@ pub struct ThemeManager {
     webkit_css: String,
     theme_path: Option<PathBuf>,
     _monitor: Option<gio::FileMonitor>,
+    /// The active theme's colours in the shape the welcome page
+    /// needs (see welcome.rs), rebuilt by every `load()`. `None`
+    /// until a theme file has actually been read.
+    welcome_palette: Option<crate::welcome::Palette>,
+    /// Invoked after each theme reload driven by the colors.json
+    /// watch (NOT after a manual `load()`), so live surfaces that
+    /// bake colours into generated content — the welcome page —
+    /// can regenerate. Set via `set_on_change`.
+    on_change: Option<Rc<dyn Fn()>>,
 }
 
 impl ThemeManager {
@@ -64,7 +73,23 @@ impl ThemeManager {
             webkit_css: String::new(),
             theme_path: None,
             _monitor: None,
+            welcome_palette: None,
+            on_change: None,
         }
+    }
+
+    /// The active theme's palette for the welcome page, or the
+    /// Purple Haze fallback when no theme values are available.
+    pub fn palette(&self) -> crate::welcome::Palette {
+        self.welcome_palette
+            .clone()
+            .unwrap_or_else(crate::welcome::Palette::purple_haze)
+    }
+
+    /// Register a callback fired whenever the watched colors.json
+    /// changes and the theme has been reloaded (see `on_change`).
+    pub fn set_on_change(&mut self, callback: Rc<dyn Fn()>) {
+        self.on_change = Some(callback);
     }
 
     pub fn load(&mut self) {
@@ -95,6 +120,25 @@ impl ThemeManager {
         let surface_variant = css_color(tokens.get("mSurfaceVariant").and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("#2a2a2a"));
         let on_surface_variant = css_color(tokens.get("mOnSurfaceVariant").and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("#c0c0c0"));
         let error_color = css_color(tokens.get("mError").and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("#e01b24"));
+
+        // The same tokens, kept as a palette for surfaces that
+        // generate their own content (the welcome page) and so
+        // cannot ride the CSS variables above. mSecondary is not
+        // present in every Noctalia scheme; the primary stands in.
+        let secondary = tokens
+            .get("mSecondary")
+            .and_then(|v| v.as_str())
+            .map(|s| css_color(s.trim()))
+            .unwrap_or_else(|| primary.clone());
+        self.welcome_palette = Some(crate::welcome::Palette {
+            background: surface.clone(),
+            card: surface_variant.clone(),
+            text: on_surface.clone(),
+            muted: on_surface_variant.clone(),
+            accent: primary.clone(),
+            on_accent: on_primary.clone(),
+            secondary,
+        });
 
         let surface_raw = tokens.get("mSurface").and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("#1e1e1e");
         let surface_rgba = hex_to_rgba(surface_raw, 0.88);
@@ -351,6 +395,13 @@ impl ThemeManager {
                 let color_mode = config.borrow().color_scheme_mode.clone();
                 tm.borrow().apply_webkit_css(&wv_clone, &color_mode);
                 tm.borrow().apply_recolor_script(&wv_clone);
+                // Surfaces with theme colours baked into generated
+                // content (the welcome page) regenerate here — the
+                // palette is already reloaded at this point.
+                let on_change = tm.borrow().on_change.clone();
+                if let Some(callback) = on_change {
+                    callback();
+                }
             }
         });
 

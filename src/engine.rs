@@ -258,6 +258,41 @@ impl Browser {
         }
     }
 
+    /// Load Iron-generated HTML (the welcome page) into the view.
+    /// WebKit only: a CEF tab is never the initial page of a window
+    /// (engine selection only routes listed domains there), so the
+    /// CEF arm is a logged no-op rather than a silent one.
+    pub fn load_html(&self, content: &str) {
+        match self {
+            Browser::WebKit(w) => w.load_html(content),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {
+                eprintln!("[engine] load_html is not available on CEF tabs yet");
+            }
+        }
+    }
+
+    /// Start a captive-portal login (see portal.rs). Both engines
+    /// can load the plain-HTTP probe; the TLS proceed prompt is
+    /// WebKit-only (wired by `setup_portal_support`).
+    pub fn begin_wifi_login(&self) {
+        match self {
+            Browser::WebKit(w) => w.begin_portal_login(),
+            #[cfg(feature = "cef")]
+            Browser::Cef(c) => c.load_uri(crate::portal::PROBE_URL),
+        }
+    }
+
+    /// Wire the portal TLS proceed prompt (see
+    /// `WebKitBrowserWrapper::setup_portal_tls_prompt`).
+    pub fn setup_portal_support(&self, parent: gtk4::Window) {
+        match self {
+            Browser::WebKit(w) => w.setup_portal_tls_prompt(parent),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
     /// See `WebKitBrowserWrapper::setup_navigation_guard`. No Cef
     /// equivalent: a Cef-backed tab only exists in a build that has
     /// the in-process engine, where listed domains never need the

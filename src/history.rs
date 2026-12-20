@@ -11,6 +11,23 @@ pub struct HistoryItem {
     pub visit_count: i32,
 }
 
+/// A site aggregated from history rows for the welcome page's
+/// most-visited tiles: every history URL on one host folded into a
+/// single entry whose visit count is the host's total.
+#[derive(Debug, Clone)]
+pub struct TopSite {
+    /// Bare host, e.g. "github.com" (a leading "www." is stripped).
+    pub host: String,
+    /// The most-visited single URL on the host — where the tile goes.
+    pub url: String,
+    /// Title of that representative URL (may be empty).
+    pub title: String,
+    /// Summed visit_count across all URLs on the host.
+    pub visits: i64,
+    /// Most recent last_visit across all URLs on the host.
+    pub last_visit: i64,
+}
+
 /// Manages an SQLite-backed browsing history at
 /// `~/.local/share/iron/history.sqlite`.
 pub struct HistoryManager {
@@ -135,6 +152,25 @@ impl HistoryManager {
         scored.into_iter().map(|(_, item)| item).take(limit).collect()
     }
 
+    /// The `limit` most-visited sites, aggregated by host (see
+    /// `TopSite`). History rows are per-URL, so without aggregation
+    /// one site would fill the welcome page's tile grid with a
+    /// dozen near-identical entries. Ranked by total visits, ties
+    /// broken by most recent visit.
+    pub fn top_sites(&self, limit: usize) -> Vec<TopSite> {
+        // Pull a generous window of rows ranked by visits so the
+        // aggregation sees every host that could plausibly place.
+        let rows = self.query(
+            "SELECT url, title, last_visit, visit_count
+             FROM history
+             WHERE url LIKE 'http://%' OR url LIKE 'https://%'
+             ORDER BY visit_count DESC, last_visit DESC
+             LIMIT 500",
+            &[],
+        );
+        aggregate_top_sites(rows, limit)
+    }
+
     /// Remove every entry from history.
     pub fn clear(&mut self) {
         let _ = self.db.execute("DELETE FROM history", rusqlite::params![]);
@@ -166,6 +202,57 @@ impl HistoryManager {
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// Fold per-URL history rows into per-host `TopSite`s. Free
+/// function (no DB) so the aggregation is unit-testable without a
+/// live store. Rows whose URL has no parseable host are skipped.
+pub fn aggregate_top_sites(rows: Vec<HistoryItem>, limit: usize) -> Vec<TopSite> {
+    use std::collections::HashMap;
+    let mut by_host: HashMap<String, TopSite> = HashMap::new();
+    // The representative URL is tracked separately: the row with
+    // the highest individual visit_count on the host (ties: latest
+    // visit) — the page on that site the user actually goes to.
+    let mut rep_rank: HashMap<String, (i64, i64)> = HashMap::new();
+    for row in rows {
+        let parsed = match url::Url::parse(&row.url) {
+            Ok(u) => u,
+            Err(_) => continue,
+        };
+        let host = match parsed.host_str() {
+            Some(h) => h.strip_prefix("www.").unwrap_or(h).to_string(),
+            None => continue,
+        };
+        let rank = (row.visit_count as i64, row.last_visit);
+        let entry = by_host.entry(host.clone()).or_insert_with(|| TopSite {
+            host: host.clone(),
+            url: row.url.clone(),
+            title: row.title.clone(),
+            visits: 0,
+            last_visit: 0,
+        });
+        entry.visits += row.visit_count as i64;
+        if row.last_visit > entry.last_visit {
+            entry.last_visit = row.last_visit;
+        }
+        let is_better_rep = rep_rank
+            .get(&host)
+            .map(|&cur| rank > cur)
+            .unwrap_or(true);
+        if is_better_rep {
+            rep_rank.insert(host.clone(), rank);
+            entry.url = row.url.clone();
+            entry.title = row.title.clone();
+        }
+    }
+    let mut sites: Vec<TopSite> = by_host.into_values().collect();
+    sites.sort_by(|a, b| {
+        b.visits
+            .cmp(&a.visits)
+            .then_with(|| b.last_visit.cmp(&a.last_visit))
+    });
+    sites.truncate(limit);
+    sites
 }
 
 impl Default for HistoryManager {
@@ -300,6 +387,43 @@ mod tests {
         let items = manager.all();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].url, "https://test.com");
+    }
+
+    fn item(url: &str, visits: i32, last: i64) -> HistoryItem {
+        HistoryItem {
+            url: url.to_string(),
+            title: String::new(),
+            last_visit: last,
+            visit_count: visits,
+        }
+    }
+
+    #[test]
+    fn top_sites_aggregates_by_host_and_strips_www() {
+        let rows = vec![
+            item("https://www.github.com/a", 3, 100),
+            item("https://github.com/b", 5, 200),
+            item("https://example.com/", 4, 300),
+        ];
+        let sites = aggregate_top_sites(rows, 9);
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].host, "github.com");
+        assert_eq!(sites[0].visits, 8);
+        // Representative = the individually most-visited URL.
+        assert_eq!(sites[0].url, "https://github.com/b");
+        assert_eq!(sites[1].host, "example.com");
+    }
+
+    #[test]
+    fn top_sites_skips_unparseable_and_respects_limit() {
+        let rows = vec![
+            item("about:blank", 99, 999),
+            item("https://a.com/", 1, 10),
+            item("https://b.com/", 2, 20),
+        ];
+        let sites = aggregate_top_sites(rows, 1);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].host, "b.com");
     }
 
     #[test]

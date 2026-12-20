@@ -35,6 +35,10 @@ pub enum Command {
     ChromiumDel(String),
     ChromiumList,
     OpenChromium(Option<String>),
+    /// Start a captive-portal login (hotel Wi-Fi): load the
+    /// plain-HTTP probe so the portal's login page lands in the
+    /// view (see portal.rs).
+    WifiLogin,
     /// Pick a 1Password login and fill this page (explicit action
     /// only; see autofill.rs). Optional text pre-filters nothing
     /// today — the picker opens with the current site first.
@@ -151,6 +155,7 @@ impl CommandInput {
                 }
             }
             "bookmarks" | "bm" => Some(Command::Bookmarks),
+            "wifi-login" | "wifi" => Some(Command::WifiLogin),
             "login" | "fill" | "1p" => Some(Command::Login),
             "totp" | "otp" => Some(Command::Totp),
             "reload-theme" | "rt" => Some(Command::ReloadTheme),
@@ -484,6 +489,13 @@ mod tests {
     }
 
     // --- parse: edge cases ---
+
+    #[test]
+    fn parse_wifi_login_command() {
+        assert!(matches!(CommandInput::new("wifi-login").parse(), Some(Command::WifiLogin)));
+        assert!(matches!(CommandInput::new(":wifi-login").parse(), Some(Command::WifiLogin)));
+        assert!(matches!(CommandInput::new("wifi").parse(), Some(Command::WifiLogin)));
+    }
 
     #[test]
     fn parse_login_and_totp_commands() {

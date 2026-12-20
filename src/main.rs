@@ -20,9 +20,11 @@ pub mod host;
 pub mod input_mode;
 pub mod linkding;
 pub mod noctalia;
+pub mod portal;
 pub mod recolor;
 pub mod search;
 pub mod webkit_browser;
+pub mod welcome;
 pub mod session;
 pub mod settings;
 
@@ -156,7 +158,7 @@ fn main() {
     cef_browser::cef_shutdown();
 }
 
-const ALL_COMMANDS: [(&str, &str); 31] = [
+const ALL_COMMANDS: [(&str, &str); 32] = [
     ("duplicate", "Duplicate current window"),
     ("copy-address", "Copy current page URL"),
     ("downloads", "Show recent downloads"),
@@ -186,6 +188,7 @@ const ALL_COMMANDS: [(&str, &str); 31] = [
     ("bookmark-add", "Bookmark current page (or given URL)"),
     ("bookmark-del", "Remove a bookmark by URL"),
     ("bookmarks", "List bookmarks"),
+    ("wifi-login", "Open the Wi-Fi captive-portal login page (hotel Wi-Fi)"),
     ("login", "Fill a 1Password login on this page (Ctrl+backslash)"),
     ("totp", "Fill a 1Password one-time code on this page"),
 ];
@@ -360,6 +363,19 @@ fn build_window(
     let overlay = Overlay::new();
 
     let url = initial_url.map(|s| s.to_string()).unwrap_or_else(|| cfg.borrow().home_page.clone());
+    // Welcome page: a window opened with no URL to restore shows
+    // it instead of the home page — but only while home_page is
+    // still the built-in default. A user who set their own home
+    // page gets exactly that page, as before; explicit URLs
+    // (command line, duplicate, target=_blank) are untouched. The
+    // browser is created on about:blank and the generated page is
+    // loaded over it once the view exists (see below).
+    let show_welcome = initial_url.is_none() && cfg.borrow().uses_default_home_page();
+    let url = if show_welcome {
+        "about:blank".to_string()
+    } else {
+        url
+    };
     let network_session = session_mgr.borrow().network_session_clone();
     
     // Resolve the effective colour scheme string *before* creating the WebView
@@ -427,7 +443,15 @@ fn build_window(
         eprintln!("[Download] CEF-backed tab — download manager not yet wired for this engine");
     }
 
-    history_mgr.borrow_mut().add(&url, Some("Loading..."));
+    // Whether this window is currently showing the welcome page.
+    // Cleared by the first real navigation (see the history hookup
+    // below); the theme-change callback consults it before
+    // regenerating the page.
+    let welcome_active = Rc::new(RefCell::new(show_welcome));
+
+    if !show_welcome {
+        history_mgr.borrow_mut().add(&url, Some("Loading..."));
+    }
 
     overlay.set_child(Some(browser.widget()));
 
@@ -532,10 +556,26 @@ fn build_window(
         });
     }
     browser.setup_load_failure_recovery();
+    // Captive-portal TLS proceed prompt (hotel Wi-Fi): armed only
+    // by :wifi-login / its keybinding, never for ordinary loads.
+    browser.setup_portal_support(gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()));
+
+    if show_welcome {
+        browser.load_html(&welcome_html(&tm, &history_mgr, &cfg));
+    }
 
     {
         let history_mgr_nav = history_mgr.clone();
+        let welcome_active_nav = welcome_active.clone();
         browser.connect_navigation(move |url, title| {
+            // Internal loads are not history: about:blank (blank
+            // windows, the Chromium handoff, the welcome page's
+            // substrate) would otherwise surface as junk entries
+            // in the palette and the welcome page's own lists.
+            if url.is_empty() || url == "about:blank" {
+                return;
+            }
+            *welcome_active_nav.borrow_mut() = false;
             history_mgr_nav.borrow_mut().add(&url, title.as_deref());
         });
     }
@@ -1436,6 +1476,9 @@ fn build_window(
                                         crate::chromium::open_external_chromium(&target);
                                     }
                                 }
+                                command::Command::WifiLogin => {
+                                    wv_for_cmd.begin_wifi_login();
+                                }
                                 command::Command::Login => {
                                     overlay_owns_focus = true;
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
@@ -1651,6 +1694,10 @@ fn build_window(
                     open_settings(&overlay_clone, cfg_clone.clone(), &browser_ref, &settings_overlay_clone);
                     return glib::Propagation::Stop;
                 }
+                "wifi-login" => {
+                    browser_ref.begin_wifi_login();
+                    return glib::Propagation::Stop;
+                }
                 "login" => {
                     autofill_ui::start(&overlay_clone, browser_ref.clone(), cfg_clone.clone(), autofill_ui::FillMode::Login);
                     return glib::Propagation::Stop;
@@ -1711,11 +1758,50 @@ fn build_window(
     // first. Grab focus explicitly so keybindings work immediately.
     browser_watch.widget().grab_focus();
     if let Some(browser_watch_wk) = browser_watch.as_webkit() {
+        if show_welcome {
+            // The welcome page bakes the theme palette into its
+            // generated HTML, so a CSS-variable refresh cannot
+            // reach it: regenerate the document on every theme
+            // change for as long as this window is still showing
+            // it. The callback runs after ThemeManager::load()
+            // has rebuilt the palette (see noctalia.rs).
+            let tm_cb = tm_watch.clone();
+            let history_cb = history_mgr.clone();
+            let cfg_cb = cfg_watch.clone();
+            let browser_cb = browser_watch.clone();
+            let welcome_cb = welcome_active.clone();
+            tm_watch.borrow_mut().set_on_change(Rc::new(move || {
+                if *welcome_cb.borrow() {
+                    browser_cb.load_html(&welcome_html(&tm_cb, &history_cb, &cfg_cb));
+                }
+            }));
+        }
         ThemeManager::start_watch(tm_watch, browser_watch_wk, &noctalia_provider_watch, cfg_watch);
     } else {
         eprintln!("Theme watch (recolor-on-change) not available for CEF-backed tabs yet");
     }
     window
+}
+
+/// Build the welcome page's HTML from the live theme palette and
+/// history store (see welcome.rs). Shared by the initial load in
+/// build_window and the theme-change regeneration callback.
+fn welcome_html(
+    tm: &Rc<RefCell<ThemeManager>>,
+    history_mgr: &Rc<RefCell<HistoryManager>>,
+    cfg: &Rc<RefCell<Config>>,
+) -> String {
+    let (top, recent) = {
+        let history = history_mgr.borrow();
+        (history.top_sites(9), history.recent(8))
+    };
+    let template = cfg
+        .borrow()
+        .search
+        .default_engine()
+        .map(|e| e.template.clone())
+        .unwrap_or_else(|| "https://duckduckgo.com/?q={}".to_string());
+    crate::welcome::render(&tm.borrow().palette(), &top, &recent, &template)
 }
 
 fn rebuild_cmd_list(list: &ListBox, items: &[&str], selected: i32) {

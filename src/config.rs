@@ -107,8 +107,15 @@ pub fn is_valid_linkding_url(url: &str) -> bool {
     !host.is_empty()
 }
 
+/// The built-in home page. Also the welcome page's trigger: a
+/// config still carrying this exact value has not been given a
+/// custom home page, so a window opened with no URL shows the
+/// welcome page instead (see build_window in main.rs). Any other
+/// value is an explicit user choice and is loaded as-is.
+pub const DEFAULT_HOME_PAGE: &str = "https://duckduckgo.com";
+
 fn default_home_page() -> String {
-    "https://duckduckgo.com".to_string()
+    DEFAULT_HOME_PAGE.to_string()
 }
 
 impl Config {
@@ -226,6 +233,12 @@ impl Config {
         }
         self.normal.bindings = merged;
         self
+    }
+
+    /// Whether the home page is still the built-in default (i.e.
+    /// the user has not chosen one) — the welcome page's trigger.
+    pub fn uses_default_home_page(&self) -> bool {
+        self.home_page == DEFAULT_HOME_PAGE
     }
 
     /// Whether Linkding bookmark sync is configured: both the
@@ -422,6 +435,17 @@ impl Default for Config {
                         key: "pagedown".to_string(),
                         modifier: vec![],
                         action: "scroll-page-down".to_string(),
+                    },
+                    // Captive-portal login (hotel Wi-Fi): loads the
+                    // plain-HTTP probe so the portal's login page
+                    // lands in the view. Ctrl+Shift+W — Ctrl+W is
+                    // left alone (too many users read it as
+                    // "close"), and no default binding used the
+                    // shifted combo.
+                    KeyBinding {
+                        key: "w".to_string(),
+                        modifier: vec!["ctrl".to_string(), "shift".to_string()],
+                        action: "wifi-login".to_string(),
                     },
                 ],
             },
