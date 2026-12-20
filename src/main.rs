@@ -20,9 +20,13 @@ pub mod host;
 pub mod input_mode;
 pub mod linkding;
 pub mod noctalia;
+pub mod open_resolve;
 pub mod portal;
 pub mod recolor;
 pub mod search;
+pub mod webapp;
+pub mod webapp_host;
+pub mod webapp_notify;
 pub mod webkit_browser;
 pub mod welcome;
 pub mod session;
@@ -86,6 +90,15 @@ fn main() {
     // portal exists, the native dialog falls back to GTK's widget.
     if std::env::var_os("GTK_USE_PORTAL").is_none() {
         std::env::set_var("GTK_USE_PORTAL", "1");
+    }
+
+    // Web-app host mode (see webapp.rs): when a launcher Ingot
+    // wrote invokes `iron --app-profile …`, this process is one
+    // installed web app, not the browser. Dispatch before any
+    // browser state exists; host mode runs its own application
+    // under the app's own application id and never returns.
+    if crate::webapp::is_host_invocation(std::env::args().skip(1)) {
+        crate::webapp_host::run();
     }
 
     let app = adw::Application::new(
@@ -158,12 +171,12 @@ fn main() {
     cef_browser::cef_shutdown();
 }
 
-const ALL_COMMANDS: [(&str, &str); 32] = [
+const ALL_COMMANDS: [(&str, &str); 33] = [
     ("duplicate", "Duplicate current window"),
     ("copy-address", "Copy current page URL"),
     ("downloads", "Show recent downloads"),
     ("find", "Find text in page"),
-    ("open", "Load URL in current window"),
+    ("open", "Open a URL, site name, or search (smart resolution)"),
     ("new-window-open", "Open URL in new window"),
     ("search", "Search using default engine"),
     ("search-add", "Add a search engine"),
@@ -189,6 +202,7 @@ const ALL_COMMANDS: [(&str, &str); 32] = [
     ("bookmark-del", "Remove a bookmark by URL"),
     ("bookmarks", "List bookmarks"),
     ("wifi-login", "Open the Wi-Fi captive-portal login page (hotel Wi-Fi)"),
+    ("install-app", "Install this page as a web app (opens Ingot)"),
     ("login", "Fill a 1Password login on this page (Ctrl+backslash)"),
     ("totp", "Fill a 1Password one-time code on this page"),
 ];
@@ -1240,13 +1254,30 @@ fn build_window(
                         let mut overlay_owns_focus = false;
                         if let Some(cmd) = input.parse() {
                             match cmd {
-                                command::Command::Open(url) => {
-                                    if crate::chromium::needs_handoff(&url, &cef_domains_cmd.borrow()) {
-                                        crate::chromium::open_external_chromium(&url);
-                                    } else if compat.borrow().matches(&url) {
-                                        crate::compat::CompatList::open_external(&url);
-                                    } else {
-                                        wv_for_cmd.load_uri(&url);
+                                command::Command::Open(raw) => {
+                                    // Smart resolution (open_resolve.rs):
+                                    // explicit URL/host first, then a
+                                    // fuzzy history match, then
+                                    // <word>.com, then search.
+                                    let snapshot: Vec<crate::open_resolve::HistoryEntry> =
+                                        history_mgr_cmd.borrow().all().iter().map(|h| {
+                                            crate::open_resolve::HistoryEntry {
+                                                url: h.url.clone(),
+                                                title: h.title.clone(),
+                                                visit_count: h.visit_count,
+                                                last_visit: h.last_visit,
+                                            }
+                                        }).collect();
+                                    let template = cfg_cmd.borrow().search.default_engine().map(|e| e.template.clone());
+                                    let url = crate::open_resolve::resolve_open(&raw, &snapshot, template.as_deref());
+                                    if !url.is_empty() {
+                                        if crate::chromium::needs_handoff(&url, &cef_domains_cmd.borrow()) {
+                                            crate::chromium::open_external_chromium(&url);
+                                        } else if compat.borrow().matches(&url) {
+                                            crate::compat::CompatList::open_external(&url);
+                                        } else {
+                                            wv_for_cmd.load_uri(&url);
+                                        }
                                     }
                                 }
                                 command::Command::Back => { if wv_for_cmd.can_go_back() { wv_for_cmd.go_back(); } }
@@ -1479,6 +1510,12 @@ fn build_window(
                                 command::Command::WifiLogin => {
                                     wv_for_cmd.begin_wifi_login();
                                 }
+                                command::Command::InstallApp => {
+                                    let target = wv_for_cmd.get_url();
+                                    if !target.is_empty() {
+                                        crate::webapp::hand_to_ingot(&target);
+                                    }
+                                }
                                 command::Command::Login => {
                                     overlay_owns_focus = true;
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
@@ -1696,6 +1733,13 @@ fn build_window(
                 }
                 "wifi-login" => {
                     browser_ref.begin_wifi_login();
+                    return glib::Propagation::Stop;
+                }
+                "install-app" => {
+                    let target = browser_ref.get_url();
+                    if !target.is_empty() {
+                        crate::webapp::hand_to_ingot(&target);
+                    }
                     return glib::Propagation::Stop;
                 }
                 "login" => {

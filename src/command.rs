@@ -39,6 +39,10 @@ pub enum Command {
     /// plain-HTTP probe so the portal's login page lands in the
     /// view (see portal.rs).
     WifiLogin,
+    /// Hand the current page to Ingot, the web-app manager, to
+    /// install it as a web app (see webapp.rs). Iron only hands
+    /// off; Ingot owns creation and management.
+    InstallApp,
     /// Pick a 1Password login and fill this page (explicit action
     /// only; see autofill.rs). Optional text pre-filters nothing
     /// today — the picker opens with the current site first.
@@ -156,6 +160,7 @@ impl CommandInput {
             }
             "bookmarks" | "bm" => Some(Command::Bookmarks),
             "wifi-login" | "wifi" => Some(Command::WifiLogin),
+            "install-app" | "ia" => Some(Command::InstallApp),
             "login" | "fill" | "1p" => Some(Command::Login),
             "totp" | "otp" => Some(Command::Totp),
             "reload-theme" | "rt" => Some(Command::ReloadTheme),
@@ -495,6 +500,13 @@ mod tests {
         assert!(matches!(CommandInput::new("wifi-login").parse(), Some(Command::WifiLogin)));
         assert!(matches!(CommandInput::new(":wifi-login").parse(), Some(Command::WifiLogin)));
         assert!(matches!(CommandInput::new("wifi").parse(), Some(Command::WifiLogin)));
+    }
+
+    #[test]
+    fn parse_install_app_command() {
+        assert!(matches!(CommandInput::new("install-app").parse(), Some(Command::InstallApp)));
+        assert!(matches!(CommandInput::new(":install-app").parse(), Some(Command::InstallApp)));
+        assert!(matches!(CommandInput::new("ia").parse(), Some(Command::InstallApp)));
     }
 
     #[test]

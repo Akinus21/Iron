@@ -37,6 +37,15 @@ once_cell = "1.19"
 # (src/linkding.rs). rustls via the default features — no system
 # OpenSSL dependency. Only used when the user configures an instance.
 ureq = { version = "3", features = ["json"] }
+# Web-app host mode (src/webapp_host.rs, src/webapp_notify.rs):
+# zbus drives the freedesktop notification bridge; ksni provides
+# the StatusNotifierItem tray entry for close-to-tray apps. Both
+# are used through their blocking APIs from the GTK thread model,
+# and both must agree on zbus's tokio executor (zbus forbids
+# enabling its tokio and async-io features at once), so neither
+# disables the other's defaults.
+zbus = { version = "5", features = ["blocking-api"] }
+ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 x11 = "2.21"

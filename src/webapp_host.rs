@@ -1,0 +1,438 @@
+// src/webapp_host.rs
+//! Web-app host mode: Iron as the runtime for installed web apps
+//! (the contract is documented in webapp.rs; Ingot is the manager
+//! that writes the launchers invoking this mode).
+//!
+//! One process per app, with the app's own GTK application id, so
+//! the shell treats it as its own program: its own launcher
+//! identity, taskbar grouping, and single-instance semantics (a
+//! second launch raises the running window instead of opening a
+//! duplicate). The window is chromeless — just the app's page —
+//! and all of the app's WebKit state (cookies, storage, service
+//! workers) lives in a WebsiteDataManager rooted inside the app's
+//! profile directory, isolated from the browser and from other
+//! apps.
+//!
+//! Desktop integration provided here:
+//!
+//! - Page notifications are bridged to the desktop notification
+//!   daemon under the app's own name and icon, with click-to-raise
+//!   (see webapp_notify.rs).
+//! - With `close_to_tray` in app.toml, closing the window hides
+//!   the app to a StatusNotifierItem tray entry (Show / Quit)
+//!   instead of quitting; the WebView stays alive in the tray, so
+//!   connections and notifications keep flowing. Quit from the
+//!   tray (or Ctrl+Q) actually exits.
+//! - `window.open` / `target=_blank` links open in the system
+//!   default browser rather than spawning browser windows.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use gtk4::gdk;
+use gtk4::gdk::prelude::TextureExtManual as _;
+use gtk4::glib::object::Cast;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use webkit6::prelude::*;
+use webkit6::{NetworkSession, Settings, WebView};
+
+use crate::webapp::{HostArgs, WebAppConfig};
+use crate::webapp_notify::NotifyBridge;
+
+/// Same UA the browser presents (see webkit_browser.rs for why).
+const HOST_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+
+enum TrayCmd {
+    Show,
+    Quit,
+}
+
+struct HostState {
+    #[allow(dead_code)]
+    args: HostArgs,
+    #[allow(dead_code)]
+    cfg: WebAppConfig,
+    window: gtk4::ApplicationWindow,
+    webview: WebView,
+    #[allow(dead_code)]
+    notify: Rc<NotifyBridge>,
+    tray_handle: Option<ksni::blocking::Handle<AppTray>>,
+    /// Keeps the application alive while its only window is
+    /// hidden in the tray.
+    _hold: Option<gio::ApplicationHoldGuard>,
+}
+
+/// Entry point for host mode. `main` calls this when argv carries
+/// `--app-profile`; it runs the app's GTK main loop and exits the
+/// process with the application's exit code.
+pub fn run() -> ! {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = match crate::webapp::parse_host_args(argv.iter()) {
+        Some(Ok(a)) => a,
+        Some(Err(e)) => {
+            eprintln!("iron: web-app host: {e}");
+            eprintln!("usage: iron --app-profile <dir> [--app-id <id>] [--app-hidden] <start-url>");
+            std::process::exit(2);
+        }
+        None => {
+            eprintln!("iron: web-app host invoked without --app-profile");
+            std::process::exit(2);
+        }
+    };
+
+    // A missing or broken app.toml must not dead-end a launcher:
+    // fall back to a config derived from the arguments.
+    let cfg = match WebAppConfig::load(&args.profile_dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[webapp-host] {e}; using argument-derived config");
+            WebAppConfig {
+                schema: 1,
+                name: name_from_url(&args.start_url),
+                start_url: args.start_url.clone(),
+                icon: None,
+                close_to_tray: false,
+                autostart: false,
+            }
+        }
+    };
+
+    let app = adw::Application::new(Some(&args.app_id), gio::ApplicationFlags::empty());
+    let state: Rc<RefCell<Option<HostState>>> = Rc::new(RefCell::new(None));
+
+    let args_rc = Rc::new(args);
+    let cfg_rc = Rc::new(cfg);
+    app.connect_activate(move |app| {
+        if let Some(st) = state.borrow().as_ref() {
+            // Second launch of a running app: raise it.
+            st.window.present();
+            st.webview.grab_focus();
+            return;
+        }
+        let st = build_state(app, &args_rc, &cfg_rc);
+        // --app-hidden is honoured only when the tray is live;
+        // otherwise the window shows (never run unreachable).
+        let hidden = args_rc.start_hidden && st.tray_handle.is_some();
+        if !hidden {
+            st.window.present();
+            st.webview.grab_focus();
+        }
+        *state.borrow_mut() = Some(st);
+    });
+
+    let code = app.run();
+    std::process::exit(if code == glib::ExitCode::SUCCESS {
+        0
+    } else {
+        1
+    });
+}
+
+fn name_from_url(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "Web App".to_string())
+}
+
+fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> HostState {
+    let profile_dir: PathBuf = args.profile_dir.clone();
+    let data_dir = profile_dir.join("webkit-data");
+    let cache_dir = profile_dir.join("webkit-cache");
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::create_dir_all(&cache_dir);
+
+    let session = NetworkSession::new(data_dir.to_str(), cache_dir.to_str());
+    // Persistent (SQLite) cookies, same reasoning as session.rs:
+    // without this opt-in, cookies may live in memory only and the
+    // app would forget its logins on exit.
+    if let Some(cookie_manager) = session.cookie_manager() {
+        cookie_manager.set_persistent_storage(
+            data_dir
+                .join("cookies.sqlite")
+                .to_str()
+                .unwrap_or("cookies.sqlite"),
+            webkit6::CookiePersistentStorage::Sqlite,
+        );
+    }
+
+    let settings = Settings::new();
+    settings.set_user_agent(Some(HOST_USER_AGENT));
+    let webview = WebView::builder()
+        .network_session(&session)
+        .settings(&settings)
+        .build();
+    webview.set_hexpand(true);
+    webview.set_vexpand(true);
+
+    let window = gtk4::ApplicationWindow::new(app);
+    window.set_title(Some(&cfg.name));
+    window.set_default_size(1100, 750);
+    window.set_child(Some(&webview));
+
+    // --- notification bridge ------------------------------------
+    let window_for_raise = window.clone();
+    let notify = NotifyBridge::new(
+        cfg.name.clone(),
+        args.app_id.clone(),
+        Rc::new(move || {
+            window_for_raise.present();
+        }),
+    );
+    notify.start();
+    {
+        let notify = notify.clone();
+        webview.connect_show_notification(move |_, notification| notify.show(notification));
+    }
+
+    // Notification permission is granted to installed apps (the
+    // user installed this app deliberately; its notifications are
+    // the point). Everything else keeps WebKit's default policy.
+    webview.connect_permission_request(|_, request| {
+        if request
+            .downcast_ref::<webkit6::NotificationPermissionRequest>()
+            .is_some()
+        {
+            request.allow();
+            return true;
+        }
+        false
+    });
+
+    // window.open / target=_blank: hand off to the default browser
+    // instead of opening another app window.
+    webview.connect_create(|_, nav_action| {
+        if let Some(request) = nav_action.request() {
+            if let Some(uri) = request.uri() {
+                let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+            }
+        }
+        None
+    });
+
+    // Window title follows the page title, as native apps' do;
+    // an empty title falls back to the app name.
+    {
+        let window = window.clone();
+        let app_name = cfg.name.clone();
+        webview.connect_title_notify(move |view| {
+            let title = view
+                .title()
+                .map(|t| t.to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| app_name.clone());
+            window.set_title(Some(&title));
+        });
+    }
+
+    // --- tray ----------------------------------------------------
+    let (tray_tx, tray_rx): (Sender<TrayCmd>, Receiver<TrayCmd>) = channel();
+    let mut tray_handle = None;
+    let mut hold = None;
+    if cfg.close_to_tray {
+        let tray = AppTray {
+            name: cfg.name.clone(),
+            app_id: args.app_id.clone(),
+            icon_path: cfg.tray_icon_path(&profile_dir),
+            tx: tray_tx.clone(),
+        };
+        use ksni::blocking::TrayMethods;
+        match tray.spawn() {
+            Ok(handle) => {
+                tray_handle = Some(handle);
+                hold = Some(app.hold());
+            }
+            Err(e) => {
+                // No watcher (or no bus): tray mode cannot work,
+                // so the app degrades to a normal window whose
+                // close quits — never an unreachable hidden app.
+                eprintln!("[webapp-host] tray unavailable ({e}); close will quit");
+            }
+        }
+    }
+    let tray_ok = tray_handle.is_some();
+
+    // Closing the window: hide to tray when tray mode is live,
+    // otherwise let the close proceed (last window gone -> exit).
+    window.connect_close_request(move |win| {
+        if tray_ok {
+            win.set_visible(false);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+
+    // Drain tray commands on the GTK thread.
+    {
+        let window = window.clone();
+        let webview = webview.clone();
+        let app = app.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+            while let Ok(cmd) = tray_rx.try_recv() {
+                match cmd {
+                    TrayCmd::Show => {
+                        window.present();
+                        webview.grab_focus();
+                    }
+                    TrayCmd::Quit => {
+                        app.quit();
+                    }
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    install_app_keys(&window, &webview, app);
+
+    webview.load_uri(&args.start_url);
+
+    HostState {
+        args: args.clone(),
+        cfg: cfg.clone(),
+        window,
+        webview,
+        notify,
+        tray_handle,
+        _hold: hold,
+    }
+}
+
+fn install_app_keys(window: &gtk4::ApplicationWindow, webview: &WebView, app: &adw::Application) {
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let webview = webview.clone();
+    let app = app.clone();
+    let window = window.clone();
+    keys.connect_key_pressed(move |_, keyval, _code, state| {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let alt = state.contains(gdk::ModifierType::ALT_MASK);
+        match keyval {
+            gdk::Key::F5 => {
+                webview.reload();
+            }
+            gdk::Key::r | gdk::Key::R if ctrl => {
+                webview.reload();
+            }
+            gdk::Key::Left if alt => {
+                webview.go_back();
+            }
+            gdk::Key::Right if alt => {
+                webview.go_forward();
+            }
+            gdk::Key::w | gdk::Key::W if ctrl => {
+                // Same path as the window-manager close button, so
+                // tray mode applies identically.
+                window.close();
+            }
+            gdk::Key::q | gdk::Key::Q if ctrl => {
+                app.quit();
+            }
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    window.add_controller(keys);
+}
+
+// --- StatusNotifierItem tray -------------------------------------
+
+struct AppTray {
+    name: String,
+    app_id: String,
+    icon_path: Option<PathBuf>,
+    tx: Sender<TrayCmd>,
+}
+
+impl ksni::Tray for AppTray {
+    fn id(&self) -> String {
+        self.app_id.clone()
+    }
+
+    fn title(&self) -> String {
+        self.name.clone()
+    }
+
+    fn icon_name(&self) -> String {
+        // Ingot installs the app's icon under this exact name.
+        self.app_id.clone()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        // Fallback for shells that don't resolve theme icons:
+        // ship the profile's icon as a raw pixmap.
+        let Some(path) = self.icon_path.as_ref() else {
+            return Vec::new();
+        };
+        load_icon_pixmap(path).into_iter().collect()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.tx.send(TrayCmd::Show);
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        vec![
+            ksni::MenuItem::Standard(ksni::menu::StandardItem {
+                label: format!("Show {}", self.name),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayCmd::Show);
+                }),
+                ..Default::default()
+            }),
+            ksni::MenuItem::Separator,
+            ksni::MenuItem::Standard(ksni::menu::StandardItem {
+                label: "Quit".to_string(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayCmd::Quit);
+                }),
+                ..Default::default()
+            }),
+        ]
+    }
+}
+
+/// Decode an icon file to the ARGB32 pixmap the SNI spec wants.
+fn load_icon_pixmap(path: &std::path::Path) -> Option<ksni::Icon> {
+    let bytes = std::fs::read(path).ok()?;
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok()?;
+    let (w, h) = (texture.width(), texture.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let stride = (w * 4) as usize;
+    let mut rgba = vec![0u8; stride * h as usize];
+    texture.download(&mut rgba, stride);
+    let bgra = matches!(
+        texture.format(),
+        gdk::MemoryFormat::B8g8r8a8Premultiplied | gdk::MemoryFormat::B8g8r8a8
+    );
+    let mut data = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let (mut r, mut g, mut b, a) = if bgra {
+            (px[2], px[1], px[0], px[3])
+        } else {
+            (px[0], px[1], px[2], px[3])
+        };
+        // File textures are premultiplied; SNI wants straight
+        // alpha. Fully opaque pixels (the common case for app
+        // icons) are unaffected.
+        if a > 0 && a < 255 {
+            let un = |c: u8| -> u8 { ((c as u32 * 255) / a as u32).min(255) as u8 };
+            r = un(r);
+            g = un(g);
+            b = un(b);
+        }
+        data.extend_from_slice(&[a, r, g, b]);
+    }
+    Some(ksni::Icon {
+        width: w,
+        height: h,
+        data,
+    })
+}
