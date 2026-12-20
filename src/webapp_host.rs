@@ -188,7 +188,7 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
             webkit6::SecurityOrigin::new(
                 u.scheme(),
                 u.host_str().unwrap_or_default(),
-                u.port_or_known_port().unwrap_or(0),
+                u.port_or_known_default().unwrap_or(0),
             )
         });
         context.connect_initialize_notification_permissions(move |ctx| {
