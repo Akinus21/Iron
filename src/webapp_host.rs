@@ -32,7 +32,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use gtk4::gdk;
-use gtk4::gdk::prelude::TextureExtManual as _;
+use gtk4::gdk::prelude::{TextureExt as _, TextureExtManual as _};
 use gtk4::glib::object::Cast;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
