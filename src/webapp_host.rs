@@ -171,10 +171,43 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         );
     }
 
+    // The host needs its OWN WebContext, not the shared default:
+    // the context's initialize-notification-permissions signal
+    // fires only for its first web process, and the default
+    // context's was consumed by the main browser long ago
+    // (verified in the field: on the shared context every
+    // notification permission request is silently denied and no
+    // permission-request signal ever reaches the host). In the
+    // handler, the app's own start origin is pre-allowed: the
+    // user installed this app deliberately, so its notifications
+    // are granted from the start and pages see
+    // Notification.permission == "granted" without a prompt.
+    let context = webkit6::WebContext::new();
+    {
+        let start_origin = url::Url::parse(&cfg.start_url).ok().map(|u| {
+            webkit6::SecurityOrigin::new(
+                u.scheme(),
+                u.host_str().unwrap_or_default(),
+                u.port_or_known_port().unwrap_or(0),
+            )
+        });
+        context.connect_initialize_notification_permissions(move |ctx| {
+            match &start_origin {
+                Some(origin) => {
+                    ctx.initialize_notification_permissions(&[origin], &[]);
+                }
+                None => {
+                    ctx.initialize_notification_permissions(&[], &[]);
+                }
+            }
+        });
+    }
+
     let settings = Settings::new();
     settings.set_user_agent(Some(HOST_USER_AGENT));
     let webview = WebView::builder()
         .network_session(&session)
+        .web_context(&context)
         .settings(&settings)
         .build();
     webview.set_hexpand(true);
@@ -200,22 +233,10 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         webview.connect_show_notification(move |_, notification| notify.show(notification));
     }
 
-    // WebKitGTK never asks the embedder about notification
-    // permission until the context's initial permissions are
-    // initialized: without this, every origin is silently DENIED
-    // and the permission-request signal below never fires
-    // (verified in the field: requestPermission() -> "denied"
-    // with no signal). Initializing with two empty lists leaves
-    // every origin in the "ask" state.
-    if let Some(ctx) = webview.web_context() {
-        ctx.connect_initialize_notification_permissions(|ctx| {
-            ctx.initialize_notification_permissions(&[], &[]);
-        });
-    }
-
-    // Notification permission is granted to installed apps (the
-    // user installed this app deliberately; its notifications are
-    // the point). Everything else keeps WebKit's default policy.
+    // Other origins (anything the app navigates to beyond its
+    // start origin) reach this handler once the context is
+    // initialized: notification requests are granted for an
+    // installed app; everything else keeps the default policy.
     webview.connect_permission_request(|_, request| {
         // Match on the runtime type name as well as the typed
         // downcast: the request object is created by the system
