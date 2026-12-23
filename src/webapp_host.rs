@@ -255,7 +255,17 @@ fn detach_into_own_scope(app_id: &str) {
     let scope = own_scope_name(app_id, std::process::id());
     match move_self_into_scope(&scope, app_id) {
         Ok(()) => {
-            let after = own_cgroup_path();
+            // The manager finishes the migration asynchronously
+            // by a beat; poll briefly so the logged path is the
+            // settled one, not the launcher's.
+            let mut after = own_cgroup_path();
+            for _ in 0..10 {
+                if after != before {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                after = own_cgroup_path();
+            }
             eprintln!(
                 "[webapp-host] detached from launcher cgroup ({before}) into own scope {scope} ({after})"
             );
