@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "iron"
-version = "0.0.317"
+version = "0.0.318"
 dependencies = [
  "cef",
  "dirs",
