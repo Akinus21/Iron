@@ -45,6 +45,16 @@ use crate::webapp_notify::NotifyBridge;
 const HOST_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
+/// UA presented when app.toml sets `force_mobile`: a current
+/// Android Chrome string, so the site serves its mobile UI.
+/// WebKitGTK's Settings exposes no separate mobile/responsive
+/// mode switch (checked against the webkit6 bindings: of its
+/// setters, user-agent is the only presentation control), so
+/// the UA is the whole mechanism — which is also what sites
+/// like Gmail key their mobile UI off.
+const MOBILE_USER_AGENT: &str =
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+
 enum TrayCmd {
     Show,
     Quit,
@@ -96,6 +106,7 @@ pub fn run() -> ! {
                 icon: None,
                 close_to_tray: false,
                 autostart: false,
+                force_mobile: false,
             }
         }
     };
@@ -204,7 +215,16 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
     }
 
     let settings = Settings::new();
-    settings.set_user_agent(Some(HOST_USER_AGENT));
+    // Per-app presentation: force_mobile apps get the mobile
+    // UA, everyone else the desktop UA. Set before the view
+    // is built and before the first load (below), so the very
+    // first request already carries it; the settings live on
+    // this app's own WebView, so apps never affect each other.
+    settings.set_user_agent(Some(if cfg.force_mobile {
+        MOBILE_USER_AGENT
+    } else {
+        HOST_USER_AGENT
+    }));
     let webview = WebView::builder()
         .network_session(&session)
         .web_context(&context)

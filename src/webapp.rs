@@ -43,6 +43,9 @@
 //! close_to_tray = false
 //! # Mirror of whether an autostart entry exists (host ignores).
 //! autostart = false
+//! # Present as a mobile browser (mobile user agent), so the
+//! # site serves its mobile UI.
+//! force_mobile = false
 //! ```
 //!
 //! The host also looks for `tray-icon.png` next to `app.toml`
@@ -76,6 +79,12 @@ pub struct WebAppConfig {
     /// Informational for the host.
     #[serde(default)]
     pub autostart: bool,
+    /// Present as a mobile browser: the host sets a mobile
+    /// user agent on the web view before the first load, so
+    /// the site serves its mobile UI. Per-app; other apps are
+    /// unaffected.
+    #[serde(default)]
+    pub force_mobile: bool,
 }
 
 fn default_schema() -> u32 {
@@ -318,6 +327,7 @@ mod tests {
         assert_eq!(cfg.schema, 1);
         assert!(!cfg.close_to_tray);
         assert!(!cfg.autostart);
+        assert!(!cfg.force_mobile);
         assert_eq!(cfg.icon, None);
 
         let full = WebAppConfig {
@@ -327,6 +337,7 @@ mod tests {
             icon: Some("icon.png".into()),
             close_to_tray: true,
             autostart: true,
+            force_mobile: true,
         };
         let written = toml::to_string(&full).unwrap();
         let back: WebAppConfig = toml::from_str(&written).unwrap();

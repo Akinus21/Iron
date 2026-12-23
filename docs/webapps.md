@@ -46,6 +46,7 @@ start_url = "https://excalidraw.com/"
 icon = "icon.png"        # relative to the profile dir, or absolute
 close_to_tray = false    # window close hides to tray instead of quitting
 autostart = false        # informational mirror of the autostart entry
+force_mobile = false     # present as a mobile browser (mobile user agent)
 ```
 
 All fields except `name` and `start_url` are optional.
@@ -53,6 +54,11 @@ All fields except `name` and `start_url` are optional.
 ## Host behaviour
 
 - Chromeless standalone window; the app's own page only.
+- With `force_mobile`, the web view presents a current
+  Android Chrome user agent (set before the first load), so
+  the site serves its mobile UI. WebKitGTK exposes no other
+  mobile-mode switch; the UA is the mechanism. Per-app: other
+  apps keep the desktop UA.
 - Persistent, per-app WebKit data: cookies (SQLite-backed),
   storage, and service-worker registrations live under the
   profile directory, isolated from the browser profile and from
