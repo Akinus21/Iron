@@ -99,6 +99,12 @@ pub fn run() -> ! {
         }
     };
 
+    // Escape a foreign service's cgroup before any window or
+    // connection exists, so a restart of whatever launched us
+    // (above all the shell, whose icon refresh restarts it on
+    // every theme change) can never take this app down with it.
+    detach_into_own_scope(&args.app_id);
+
     // A missing or broken app.toml must not dead-end a launcher:
     // fall back to a config derived from the arguments.
     let cfg = match WebAppConfig::load(&args.profile_dir) {
@@ -158,6 +164,135 @@ pub fn run() -> ! {
     } else {
         1
     });
+}
+
+// --- cgroup self-detach ------------------------------------------
+//
+// A web app inherits the cgroup of whatever launched it. Launched
+// from the shell's app grid, it lands inside the shell's service
+// cgroup — and the shell's service is restarted on every theme
+// change (its icon cache can only be invalidated by a restart;
+// see Ingot's icon-refresh fix), with KillMode=control-group
+// taking every cgroup member down, web apps included. Observed
+// live Dec 23, 2026: Gabriel's open web apps exited at each
+// recolor even though nothing about them changed.
+//
+// The fix: before anything else, a host that finds itself inside
+// a foreign *.service cgroup asks the user manager to move it
+// into its own transient scope (StartTransientUnit with PIDs —
+// the same mechanism gnome-shell uses to scope launched apps).
+// The scope is a sibling unit under app.slice, so no other
+// service's restart, stop, or cgroup teardown can reach it. The
+// app's own lifetime stays exactly what it was: it exits when
+// its window/tray says so, not when its launcher's unit cycles.
+//
+// Hosts that are already independent stay put: their own
+// autostart unit (app-<id>@autostart.service), a transient scope
+// (terminal, desktop launch), or a dedicated unit naming the
+// app. IRON_WEBAPP_NO_DETACH=1 opts out (debugging).
+// A failed detach is logged and the app runs on in place —
+// a launcher must never dead-end over bookkeeping.
+
+/// The unified cgroup path of this process ("" when unreadable).
+fn own_cgroup_path() -> String {
+    let Ok(text) = std::fs::read_to_string("/proc/self/cgroup") else {
+        return String::new();
+    };
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("0::") {
+            return path.to_string();
+        }
+    }
+    String::new()
+}
+
+/// True when `cgroup_path` places us inside a service that is
+/// not this app's own unit — i.e. a restart of that service
+/// would kill us as collateral.
+fn inside_foreign_service(cgroup_path: &str, app_id: &str) -> bool {
+    let leaf = cgroup_path.rsplit('/').next().unwrap_or("");
+    if !leaf.ends_with(".service") {
+        // Already a scope (or the root): independent by
+        // construction.
+        return false;
+    }
+    if cgroup_path.contains("@autostart.service") {
+        // Our own login-autostart unit.
+        return false;
+    }
+    // A dedicated unit of our own would name the app, in dotted
+    // or dashed form.
+    let dashed_id = app_id.replace('.', "-");
+    if leaf.contains("iron-webapp") || leaf.contains(&dashed_id) {
+        return false;
+    }
+    true
+}
+
+/// The transient scope's unit name for this app instance.
+fn own_scope_name(app_id: &str, pid: u32) -> String {
+    let dashed: String = app_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{dashed}-{pid}.scope")
+}
+
+fn detach_into_own_scope(app_id: &str) {
+    if std::env::var_os("IRON_WEBAPP_NO_DETACH").is_some() {
+        return;
+    }
+    let before = own_cgroup_path();
+    if !inside_foreign_service(&before, app_id) {
+        return;
+    }
+    let scope = own_scope_name(app_id, std::process::id());
+    match move_self_into_scope(&scope, app_id) {
+        Ok(()) => {
+            let after = own_cgroup_path();
+            eprintln!(
+                "[webapp-host] detached from launcher cgroup ({before}) into own scope {scope} ({after})"
+            );
+        }
+        Err(e) => {
+            eprintln!(
+                "[webapp-host] could not detach into own scope ({e}); running in launcher cgroup {before}"
+            );
+        }
+    }
+}
+
+fn move_self_into_scope(scope: &str, app_id: &str) -> Result<(), String> {
+    use zbus::blocking::Connection;
+    use zbus::zvariant::Value;
+
+    let conn = Connection::session().map_err(|e| e.to_string())?;
+    let props: Vec<(&str, Value)> = vec![
+        (
+            "Description",
+            Value::from(format!("Iron web app {app_id}")),
+        ),
+        // Land beside the services under app.slice, never inside
+        // the launching service's subtree.
+        ("Slice", Value::from("app.slice")),
+        ("PIDs", Value::from(vec![std::process::id()])),
+    ];
+    let aux: Vec<(&str, Vec<(&str, Value)>)> = Vec::new();
+    conn.call_method(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        Some("org.freedesktop.systemd1.Manager"),
+        "StartTransientUnit",
+        &(scope, "fail", props, aux),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 // --- desktop colour scheme ---------------------------------------
@@ -798,5 +933,63 @@ mod tests {
         assert!((light.blue() - 1.0).abs() < f32::EPSILON);
         // Anything not "dark" is light, as everywhere else here.
         assert_eq!(view_background("sepia"), light);
+    }
+
+    #[test]
+    fn shell_service_cgroup_is_foreign() {
+        // Launched from the shell's app grid: inside the shell's
+        // service cgroup, which a shell restart tears down.
+        assert!(inside_foreign_service(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/noctalia.service",
+            "org.blueak.iron.webapp.gmail"
+        ));
+    }
+
+    #[test]
+    fn other_services_are_foreign_too() {
+        // The detach must not be a noctalia special case: any
+        // launcher service (here the desktop test harness) is
+        // foreign to the app.
+        assert!(inside_foreign_service(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/sh.brew.flux.service",
+            "org.blueak.iron.webapp.gmail"
+        ));
+    }
+
+    #[test]
+    fn own_autostart_unit_is_not_foreign() {
+        assert!(!inside_foreign_service(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.blueak.iron.webapp.gmail@autostart.service",
+            "org.blueak.iron.webapp.gmail"
+        ));
+    }
+
+    #[test]
+    fn own_scope_is_not_foreign() {
+        // A desktop-launched instance already sits in its own
+        // transient scope.
+        assert!(!inside_foreign_service(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.blueak.iron.webapp.gmail-2521.scope",
+            "org.blueak.iron.webapp.gmail"
+        ));
+        // And a terminal's session scope likewise.
+        assert!(!inside_foreign_service(
+            "/user.slice/user-1000.slice/user@1000.service/session.slice/session-3.scope",
+            "org.blueak.iron.webapp.gmail"
+        ));
+    }
+
+    #[test]
+    fn root_and_garbage_are_not_foreign() {
+        assert!(!inside_foreign_service("/", "org.blueak.iron.webapp.gmail"));
+        assert!(!inside_foreign_service("", "org.blueak.iron.webapp.gmail"));
+    }
+
+    #[test]
+    fn scope_name_is_a_valid_unit_name() {
+        assert_eq!(
+            own_scope_name("org.blueak.iron.webapp.gmail", 42),
+            "org-blueak-iron-webapp-gmail-42.scope"
+        );
     }
 }
