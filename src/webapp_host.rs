@@ -185,16 +185,25 @@ pub fn run() -> ! {
 //   1. gsettings org.gnome.desktop.interface color-scheme —
 //      Noctalia's template application rewrites it on every
 //      mode flip (prefer-dark / prefer-light), within seconds.
-//   2. Noctalia's rendered colors.json — flips immediately;
-//      its mSurface luminance breaks the tie when gsettings
-//      carries no explicit preference ("default").
+//      A fresh process reads the live value; a RUNNING one
+//      cannot trust its reads, because dconf change
+//      notifications are not delivered to Gio clients here
+//      (see scheme_from_noctalia_file) — the same dead feed
+//      is consistent with the portal backends' staleness
+//      above, as Gio clients themselves.
+//   2. Noctalia's rendered colors.json — flips immediately,
+//      and the file watch on it is the live trigger; the
+//      re-apply resolves from the file's own mSurface
+//      luminance (which also breaks the tie at launch when
+//      gsettings carries no explicit preference, "default").
 // Alongside the style manager (which also, correctly, takes
 // the host window's own chrome with it), the host injects the
 // same stylesheets the browser uses
 // (webkit_browser::apply_color_scheme) so the `color-scheme`
 // property, `light-dark()` and form controls agree with the
-// media query instead of following the stale portal default.
-// Both are re-applied live when either signal moves.
+// media query instead of following the stale portal default,
+// and sets the WebView's own background colour, which
+// follows nothing by itself (see view_background).
 
 /// The desktop-interface GSettings, if the schema is installed.
 /// (gio::Settings::new aborts the process on a missing schema,
@@ -295,17 +304,36 @@ fn view_background(scheme: &str) -> gdk::RGBA {
     }
 }
 
-/// Resolve the desktop's current scheme and apply it whole:
-/// style manager (media queries), injected stylesheets
-/// (color-scheme property, light-dark(), form controls), and
-/// the WebView's own background colour (the canvas the page
-/// does not paint).
-fn apply_desktop_scheme(webview: &WebView, settings: Option<&gio::Settings>) {
-    let scheme = desktop_color_scheme(settings);
+/// Apply an already-resolved scheme whole: style manager
+/// (media queries), injected stylesheets (color-scheme
+/// property, light-dark(), form controls), and the WebView's
+/// own background colour (the canvas the page does not paint).
+fn apply_resolved_scheme(webview: &WebView, scheme: &str) {
     eprintln!("[webapp-host] desktop colour scheme: {scheme}");
     set_style_manager_scheme(scheme);
     crate::webkit_browser::apply_color_scheme(webview, scheme);
     webview.set_background_color(&view_background(scheme));
+}
+
+/// Resolve the desktop's current scheme and apply it.
+fn apply_desktop_scheme(webview: &WebView, settings: Option<&gio::Settings>) {
+    apply_resolved_scheme(webview, desktop_color_scheme(settings));
+}
+
+/// The scheme according to Noctalia's rendered colors.json
+/// alone, read fresh from disk. This is the live-flip path:
+/// dconf change notifications are NOT delivered to Gio
+/// clients on this desktop (monitor-proven Dec 23, 2026 — a
+/// Gio.Settings subscriber saw no `changed` signal across a
+/// mode flip while fresh reads showed the new value within
+/// seconds), so a running process's gsettings reads stay
+/// frozen at whatever they first returned, and the
+/// `changed` watch below is inert there. The file watch does
+/// fire, and the file it watches is by construction the new
+/// mode's render — so file-triggered re-applies resolve from
+/// the file itself, never from a cached settings read.
+fn scheme_from_noctalia_file() -> Option<&'static str> {
+    scheme_from_surface_hex(&noctalia_surface_hex()?)
 }
 
 /// Re-apply the desktop scheme to `webview` whenever it moves:
@@ -344,7 +372,13 @@ fn watch_desktop_scheme(
                 .unwrap_or(false)
         };
         if is_colors_json(child) || other.map(is_colors_json).unwrap_or(false) {
-            apply_desktop_scheme(&view, settings.as_ref());
+            // Resolve from the file that just changed (see
+            // scheme_from_noctalia_file); the settings chain
+            // is only the fallback for an unparseable file.
+            match scheme_from_noctalia_file() {
+                Some(scheme) => apply_resolved_scheme(&view, scheme),
+                None => apply_desktop_scheme(&view, settings.as_ref()),
+            }
         }
     });
     Some(monitor)
