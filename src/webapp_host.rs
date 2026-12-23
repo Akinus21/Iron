@@ -163,28 +163,38 @@ pub fn run() -> ! {
 // --- desktop colour scheme ---------------------------------------
 //
 // Web apps must render in the scheme the desktop is in: sites
-// key their own dark/light UI off `prefers-color-scheme`, and
-// WebKitGTK left to itself takes that from the session's
-// appearance portal. On Gabriel's desktop that portal
-// (patina-portal) does not track Noctalia's theme mode —
-// verified in the field Dec 23, 2026: minutes after the desktop
-// flipped dark→light, the portal still answered "dark", and an
-// Iron web app on the light desktop reported
-// `prefers-color-scheme: dark`. libadwaita's StyleManager reads
-// the same portal, so it is not a usable signal here either
-// (and the browser's MatchSystem path inherits that caveat).
+// key their own dark/light UI off `prefers-color-scheme`. How
+// WebKitGTK (2.54, probed live Dec 23, 2026) decides that:
 //
-// What DOES track the mode on this desktop:
+// - In a libadwaita app, the media query follows
+//   AdwStyleManager's resolved scheme. Setting the style
+//   manager to ForceDark / ForceLight flips
+//   `matchMedia('(prefers-color-scheme: dark)')` in running
+//   pages; nothing else an app can do moves it — not the
+//   `color-scheme` CSS property (page- or injected-sheet), not
+//   GtkSettings, and there is no WebKitSettings/WebView knob.
+// - Left at its Default, the style manager takes the scheme
+//   from the session appearance portal — and on Gabriel's
+//   desktop that portal is stuck on "dark": the frontend and
+//   both Settings backends (gnome, gtk) kept answering dark
+//   minutes after the desktop flipped to light, so every web
+//   app reported dark regardless of the actual desktop mode.
+//
+// So the host drives the style manager itself, from signals
+// that DO track Noctalia's theme mode on this desktop:
 //   1. gsettings org.gnome.desktop.interface color-scheme —
 //      Noctalia's template application rewrites it on every
 //      mode flip (prefer-dark / prefer-light), within seconds.
 //   2. Noctalia's rendered colors.json — flips immediately;
 //      its mSurface luminance breaks the tie when gsettings
 //      carries no explicit preference ("default").
-// The host resolves the scheme from those, applies it with the
-// same injected stylesheets the browser uses
-// (webkit_browser::apply_color_scheme), and re-applies live
-// when either signal moves.
+// Alongside the style manager (which also, correctly, takes
+// the host window's own chrome with it), the host injects the
+// same stylesheets the browser uses
+// (webkit_browser::apply_color_scheme) so the `color-scheme`
+// property, `light-dark()` and form controls agree with the
+// media query instead of following the stale portal default.
+// Both are re-applied live when either signal moves.
 
 /// The desktop-interface GSettings, if the schema is installed.
 /// (gio::Settings::new aborts the process on a missing schema,
@@ -255,6 +265,28 @@ fn desktop_color_scheme(settings: Option<&gio::Settings>) -> &'static str {
     "light"
 }
 
+/// Force libadwaita's style manager to the resolved scheme.
+/// This is the actuator WebKitGTK listens to for
+/// `prefers-color-scheme` in an adw app (see the note above);
+/// it also takes the host window's own chrome with it, which
+/// is correct — the window should match the page it frames.
+fn set_style_manager_scheme(scheme: &str) {
+    adw::StyleManager::default().set_color_scheme(match scheme {
+        "dark" => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::ForceLight,
+    });
+}
+
+/// Resolve the desktop's current scheme and apply it whole:
+/// style manager (media queries) plus injected stylesheets
+/// (color-scheme property, light-dark(), form controls).
+fn apply_desktop_scheme(webview: &WebView, settings: Option<&gio::Settings>) {
+    let scheme = desktop_color_scheme(settings);
+    eprintln!("[webapp-host] desktop colour scheme: {scheme}");
+    set_style_manager_scheme(scheme);
+    crate::webkit_browser::apply_color_scheme(webview, scheme);
+}
+
 /// Re-apply the desktop scheme to `webview` whenever it moves:
 /// gsettings changes (Noctalia's templates rewriting the key
 /// on a mode flip) and colors.json being re-rendered (the same
@@ -269,10 +301,7 @@ fn watch_desktop_scheme(
     if let Some(settings) = &settings {
         let view = webview.clone();
         settings.connect_changed(Some("color-scheme"), move |settings, _key| {
-            crate::webkit_browser::apply_color_scheme(
-                &view,
-                desktop_color_scheme(Some(settings)),
-            );
+            apply_desktop_scheme(&view, Some(settings));
         });
     }
 
@@ -294,10 +323,7 @@ fn watch_desktop_scheme(
                 .unwrap_or(false)
         };
         if is_colors_json(child) || other.map(is_colors_json).unwrap_or(false) {
-            crate::webkit_browser::apply_color_scheme(
-                &view,
-                desktop_color_scheme(settings.as_ref()),
-            );
+            apply_desktop_scheme(&view, settings.as_ref());
         }
     });
     Some(monitor)
@@ -363,6 +389,14 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         });
     }
 
+    // Desktop colour scheme, part one: the style manager is
+    // set before the WebView exists, so the very first page
+    // already evaluates prefers-color-scheme against the
+    // desktop's scheme (see the scheme note at
+    // desktop_color_scheme below).
+    let scheme_settings = desktop_interface_settings();
+    set_style_manager_scheme(desktop_color_scheme(scheme_settings.as_ref()));
+
     let settings = Settings::new();
     // Per-app presentation: force_mobile apps get the mobile
     // UA, everyone else the desktop UA. Set before the view
@@ -382,11 +416,9 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
     webview.set_hexpand(true);
     webview.set_vexpand(true);
 
-    // Desktop colour scheme: applied before the first load so
-    // the first render already matches the desktop, then kept
-    // current live by the watches (see the scheme note at
-    // desktop_color_scheme below).
-    let scheme_settings = desktop_interface_settings();
+    // Desktop colour scheme, part two: the injected
+    // stylesheets, in place before the first load (further
+    // below), then kept current live by the watches.
     crate::webkit_browser::apply_color_scheme(
         &webview,
         desktop_color_scheme(scheme_settings.as_ref()),
