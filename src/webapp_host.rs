@@ -35,6 +35,8 @@ use gtk4::gdk;
 use gtk4::glib::object::Cast;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
+
+use gio::prelude::SettingsExt as _;
 use webkit6::prelude::*;
 use webkit6::{NetworkSession, Settings, WebView};
 
@@ -73,6 +75,10 @@ struct HostState {
     /// Keeps the application alive while its only window is
     /// hidden in the tray.
     _hold: Option<gio::ApplicationHoldGuard>,
+    /// Kept alive so the desktop colour-scheme watches keep
+    /// firing (see watch_desktop_scheme).
+    _scheme_settings: Option<gio::Settings>,
+    _scheme_monitor: Option<gio::FileMonitor>,
 }
 
 /// Entry point for host mode. `main` calls this when argv carries
@@ -154,6 +160,149 @@ pub fn run() -> ! {
     });
 }
 
+// --- desktop colour scheme ---------------------------------------
+//
+// Web apps must render in the scheme the desktop is in: sites
+// key their own dark/light UI off `prefers-color-scheme`, and
+// WebKitGTK left to itself takes that from the session's
+// appearance portal. On Gabriel's desktop that portal
+// (patina-portal) does not track Noctalia's theme mode —
+// verified in the field Dec 23, 2026: minutes after the desktop
+// flipped dark→light, the portal still answered "dark", and an
+// Iron web app on the light desktop reported
+// `prefers-color-scheme: dark`. libadwaita's StyleManager reads
+// the same portal, so it is not a usable signal here either
+// (and the browser's MatchSystem path inherits that caveat).
+//
+// What DOES track the mode on this desktop:
+//   1. gsettings org.gnome.desktop.interface color-scheme —
+//      Noctalia's template application rewrites it on every
+//      mode flip (prefer-dark / prefer-light), within seconds.
+//   2. Noctalia's rendered colors.json — flips immediately;
+//      its mSurface luminance breaks the tie when gsettings
+//      carries no explicit preference ("default").
+// The host resolves the scheme from those, applies it with the
+// same injected stylesheets the browser uses
+// (webkit_browser::apply_color_scheme), and re-applies live
+// when either signal moves.
+
+/// The desktop-interface GSettings, if the schema is installed.
+/// (gio::Settings::new aborts the process on a missing schema,
+/// so existence is checked first; a schema-less system loses
+/// the gsettings signal and keeps the colors.json watch.)
+fn desktop_interface_settings() -> Option<gio::Settings> {
+    let source = gio::SettingsSchemaSource::default()?;
+    source.lookup("org.gnome.desktop.interface", true)?;
+    Some(gio::Settings::new("org.gnome.desktop.interface"))
+}
+
+/// Map a gsettings color-scheme value to a scheme, or None
+/// when it carries no explicit preference.
+fn scheme_from_gsettings_value(value: &str) -> Option<&'static str> {
+    match value {
+        "prefer-dark" => Some("dark"),
+        "prefer-light" => Some("light"),
+        _ => None,
+    }
+}
+
+/// Dark or light from a Noctalia surface colour: relative
+/// luminance past the midpoint reads as a light theme.
+fn scheme_from_surface_hex(hex: &str) -> Option<&'static str> {
+    let t = hex.trim().trim_start_matches('#');
+    if t.len() < 6 {
+        return None;
+    }
+    let (Ok(r), Ok(g), Ok(b)) = (
+        u8::from_str_radix(&t[0..2], 16),
+        u8::from_str_radix(&t[2..4], 16),
+        u8::from_str_radix(&t[4..6], 16),
+    ) else {
+        return None;
+    };
+    let luminance =
+        (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0;
+    Some(if luminance > 0.5 { "light" } else { "dark" })
+}
+
+/// The mSurface token of Noctalia's currently rendered
+/// colors.json, if present.
+fn noctalia_surface_hex() -> Option<String> {
+    let path = dirs::config_dir()?.join("noctalia").join("colors.json");
+    let content = std::fs::read_to_string(path).ok()?;
+    let tokens: serde_json::Value = serde_json::from_str(&content).ok()?;
+    tokens
+        .get("mSurface")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// The desktop's current colour scheme for web apps:
+/// gsettings first (see the note above), Noctalia's rendered
+/// surface as the tiebreak, light as the last resort (it is
+/// WebKit's own default when nothing expresses a preference).
+fn desktop_color_scheme(settings: Option<&gio::Settings>) -> &'static str {
+    if let Some(settings) = settings {
+        if let Some(scheme) = scheme_from_gsettings_value(&settings.string("color-scheme")) {
+            return scheme;
+        }
+    }
+    if let Some(hex) = noctalia_surface_hex() {
+        if let Some(scheme) = scheme_from_surface_hex(&hex) {
+            return scheme;
+        }
+    }
+    "light"
+}
+
+/// Re-apply the desktop scheme to `webview` whenever it moves:
+/// gsettings changes (Noctalia's templates rewriting the key
+/// on a mode flip) and colors.json being re-rendered (the same
+/// watch pattern as the browser's ThemeManager, noctalia.rs).
+/// Returns the file monitor, which the caller must keep alive
+/// for the watch to keep firing; the settings handle is kept
+/// alive by the caller the same way.
+fn watch_desktop_scheme(
+    webview: &WebView,
+    settings: Option<gio::Settings>,
+) -> Option<gio::FileMonitor> {
+    if let Some(settings) = &settings {
+        let view = webview.clone();
+        settings.connect_changed(Some("color-scheme"), move |settings, _key| {
+            crate::webkit_browser::apply_color_scheme(
+                &view,
+                desktop_color_scheme(Some(settings)),
+            );
+        });
+    }
+
+    let noctalia_dir = dirs::config_dir()?.join("noctalia");
+    if !noctalia_dir.exists() {
+        return None;
+    }
+    let monitor = gio::File::for_path(&noctalia_dir)
+        .monitor_directory(
+            gio::FileMonitorFlags::NONE,
+            None::<&gio::Cancellable>,
+        )
+        .ok()?;
+    let view = webview.clone();
+    monitor.connect_changed(move |_monitor, child, other, _event| {
+        let is_colors_json = |file: &gio::File| {
+            file.path()
+                .and_then(|p| p.file_name().map(|n| n == "colors.json"))
+                .unwrap_or(false)
+        };
+        if is_colors_json(child) || other.map(is_colors_json).unwrap_or(false) {
+            crate::webkit_browser::apply_color_scheme(
+                &view,
+                desktop_color_scheme(settings.as_ref()),
+            );
+        }
+    });
+    Some(monitor)
+}
+
 fn name_from_url(url: &str) -> String {
     url::Url::parse(url)
         .ok()
@@ -232,6 +381,17 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         .build();
     webview.set_hexpand(true);
     webview.set_vexpand(true);
+
+    // Desktop colour scheme: applied before the first load so
+    // the first render already matches the desktop, then kept
+    // current live by the watches (see the scheme note at
+    // desktop_color_scheme below).
+    let scheme_settings = desktop_interface_settings();
+    crate::webkit_browser::apply_color_scheme(
+        &webview,
+        desktop_color_scheme(scheme_settings.as_ref()),
+    );
+    let scheme_monitor = watch_desktop_scheme(&webview, scheme_settings.clone());
 
     let window = gtk4::ApplicationWindow::new(app);
     window.set_title(Some(&cfg.name));
@@ -372,6 +532,8 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
         notify,
         tray_handle,
         _hold: hold,
+        _scheme_settings: scheme_settings,
+        _scheme_monitor: scheme_monitor,
     }
 }
 
@@ -503,4 +665,38 @@ fn load_icon_pixmap(path: &std::path::Path) -> Option<ksni::Icon> {
         height: h,
         data,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gsettings_explicit_preferences_map() {
+        assert_eq!(scheme_from_gsettings_value("prefer-dark"), Some("dark"));
+        assert_eq!(scheme_from_gsettings_value("prefer-light"), Some("light"));
+    }
+
+    #[test]
+    fn gsettings_default_carries_no_preference() {
+        assert_eq!(scheme_from_gsettings_value("default"), None);
+        assert_eq!(scheme_from_gsettings_value(""), None);
+        assert_eq!(scheme_from_gsettings_value("nonsense"), None);
+    }
+
+    #[test]
+    fn surface_hex_dark_and_light() {
+        // Purple Haze's two rendered surfaces (field values).
+        assert_eq!(scheme_from_surface_hex("#000000"), Some("dark"));
+        assert_eq!(scheme_from_surface_hex("#0b070d"), Some("dark"));
+        assert_eq!(scheme_from_surface_hex("#fffaf3"), Some("light"));
+        assert_eq!(scheme_from_surface_hex("#f4f0fa"), Some("light"));
+    }
+
+    #[test]
+    fn surface_hex_rejects_garbage() {
+        assert_eq!(scheme_from_surface_hex(""), None);
+        assert_eq!(scheme_from_surface_hex("#12"), None);
+        assert_eq!(scheme_from_surface_hex("not-a-colour"), None);
+    }
 }

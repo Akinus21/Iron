@@ -266,54 +266,7 @@ impl WebKitBrowserWrapper {
     }
 
     pub fn set_color_scheme(&self, scheme: &str) {
-        let scheme_str = match scheme {
-            "dark" => "dark",
-            _ => "light",
-        };
-
-        // CSS signal – inject :root { color-scheme } at User level so
-        // prefers-color-scheme media queries evaluate to the chosen scheme.
-        let signal_css = format!(":root {{ color-scheme: {}; }}\n", scheme_str);
-
-        // 3. Gentle CSS fallback – injected at *Author* level (same cascade
-        //    priority as the page’s own CSS).  This means responsive sites
-        //    with more-specific selectors naturally override our fallback.
-        //    Non-responsive sites that never set explicit body colours get
-        //    a dark background + light text from these base rules.
-        let (bg, fg) = if scheme_str == "dark" {
-            ("#1a1a1a", "#e6e6e6")
-        } else {
-            ("#ffffff", "#1a1a1a")
-        };
-        let fallback_css = format!(
-            "html {{ background-color: {}; }}\n\
-            body {{ color: {}; }}\n",
-            bg, fg
-        );
-
-        if let Some(ucm) = self.web_view.user_content_manager() {
-            ucm.remove_all_style_sheets();
-
-            // Signal sheet (highest priority, cannot be overridden).
-            let signal_sheet = UserStyleSheet::new(
-                &signal_css,
-                UserContentInjectedFrames::AllFrames,
-                UserStyleLevel::User,
-                &[],
-                &[],
-            );
-            ucm.add_style_sheet(&signal_sheet);
-
-            // Fallback sheet (author priority, responsive sites override us).
-            let fallback_sheet = UserStyleSheet::new(
-                &fallback_css,
-                UserContentInjectedFrames::AllFrames,
-                UserStyleLevel::Author,
-                &[],
-                &[],
-            );
-            ucm.add_style_sheet(&fallback_sheet);
-        }
+        apply_color_scheme(&self.web_view, scheme);
     }
 
     pub fn execute_js(&self, script: &str) {
@@ -700,6 +653,71 @@ impl WebKitBrowserWrapper {
             wv.load_uri(failing_uri);
             true
         });
+    }
+}
+
+/// Apply a colour scheme ("dark"; anything else is light) to a
+/// WebView: the mechanism both the browser windows and the
+/// web-app host (webapp_host.rs) use to tell pages which scheme
+/// to render in.
+///
+/// Two injected stylesheets:
+/// - a *signal* sheet at User level carrying
+///   `:root { color-scheme: … }`, which is what makes
+///   `prefers-color-scheme` media queries evaluate to the chosen
+///   scheme (WebKitGTK exposes no settings knob for this — the
+///   CSS property is the control surface);
+/// - a gentle *fallback* sheet at Author level (same cascade
+///   priority as the page's own CSS, so responsive sites with
+///   more-specific selectors naturally override it) giving
+///   non-responsive pages that never set explicit body colours
+///   a matching background/text base.
+///
+/// Re-applying replaces all user stylesheets on the view, so a
+/// scheme change takes effect on already-loaded pages without a
+/// reload: WebKit re-evaluates the media queries when the
+/// color-scheme property changes.
+pub fn apply_color_scheme(web_view: &WebView, scheme: &str) {
+    let scheme_str = match scheme {
+        "dark" => "dark",
+        _ => "light",
+    };
+
+    let signal_css = format!(":root {{ color-scheme: {}; }}\n", scheme_str);
+
+    let (bg, fg) = if scheme_str == "dark" {
+        ("#1a1a1a", "#e6e6e6")
+    } else {
+        ("#ffffff", "#1a1a1a")
+    };
+    let fallback_css = format!(
+        "html {{ background-color: {}; }}\n\
+        body {{ color: {}; }}\n",
+        bg, fg
+    );
+
+    if let Some(ucm) = web_view.user_content_manager() {
+        ucm.remove_all_style_sheets();
+
+        // Signal sheet (highest priority, cannot be overridden).
+        let signal_sheet = UserStyleSheet::new(
+            &signal_css,
+            UserContentInjectedFrames::AllFrames,
+            UserStyleLevel::User,
+            &[],
+            &[],
+        );
+        ucm.add_style_sheet(&signal_sheet);
+
+        // Fallback sheet (author priority, responsive sites override us).
+        let fallback_sheet = UserStyleSheet::new(
+            &fallback_css,
+            UserContentInjectedFrames::AllFrames,
+            UserStyleLevel::Author,
+            &[],
+            &[],
+        );
+        ucm.add_style_sheet(&fallback_sheet);
     }
 }
 
