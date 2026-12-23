@@ -180,22 +180,17 @@ pub fn run() -> ! {
 //   minutes after the desktop flipped to light, so every web
 //   app reported dark regardless of the actual desktop mode.
 //
-// So the host drives the style manager itself, from signals
-// that DO track Noctalia's theme mode on this desktop:
-//   1. gsettings org.gnome.desktop.interface color-scheme —
-//      Noctalia's template application rewrites it on every
-//      mode flip (prefer-dark / prefer-light), within seconds.
-//      A fresh process reads the live value; a RUNNING one
-//      cannot trust its reads, because dconf change
-//      notifications are not delivered to Gio clients here
-//      (see scheme_from_noctalia_file) — the same dead feed
-//      is consistent with the portal backends' staleness
-//      above, as Gio clients themselves.
-//   2. Noctalia's rendered colors.json — flips immediately,
-//      and the file watch on it is the live trigger; the
-//      re-apply resolves from the file's own mSurface
-//      luminance (which also breaks the tie at launch when
-//      gsettings carries no explicit preference, "default").
+// So the host drives the style manager itself. The signal
+// that tracks Noctalia's theme mode in the system world is
+// Noctalia's rendered colors.json: it flips with the mode,
+// the file watch on it is the live trigger, and resolution
+// reads its mSurface luminance (see
+// scheme_from_noctalia_file for the two-settings-stores
+// finding that makes the system gsettings value unusable
+// here — it sits at prefer-dark regardless of the mode).
+// gsettings org.gnome.desktop.interface color-scheme is
+// kept as the fallback for desktops without the file, where
+// it is the standard signal.
 // Alongside the style manager (which also, correctly, takes
 // the host window's own chrome with it), the host injects the
 // same stylesheets the browser uses
@@ -257,17 +252,19 @@ fn noctalia_surface_hex() -> Option<String> {
 }
 
 /// The desktop's current colour scheme for web apps:
-/// gsettings first (see the note above), Noctalia's rendered
-/// surface as the tiebreak, light as the last resort (it is
-/// WebKit's own default when nothing expresses a preference).
+/// Noctalia's rendered file where it exists (see the note
+/// above), gsettings after that, light as the last resort
+/// (it is WebKit's own default when nothing expresses a
+/// preference).
 fn desktop_color_scheme(settings: Option<&gio::Settings>) -> &'static str {
+    // Noctalia's rendered file first: where it exists, it is
+    // the only settings-side signal that tracks the mode (see
+    // scheme_from_noctalia_file for the two-store finding).
+    if let Some(scheme) = scheme_from_noctalia_file() {
+        return scheme;
+    }
     if let Some(settings) = settings {
         if let Some(scheme) = scheme_from_gsettings_value(&settings.string("color-scheme")) {
-            return scheme;
-        }
-    }
-    if let Some(hex) = noctalia_surface_hex() {
-        if let Some(scheme) = scheme_from_surface_hex(&hex) {
             return scheme;
         }
     }
@@ -321,17 +318,22 @@ fn apply_desktop_scheme(webview: &WebView, settings: Option<&gio::Settings>) {
 }
 
 /// The scheme according to Noctalia's rendered colors.json
-/// alone, read fresh from disk. This is the live-flip path:
-/// dconf change notifications are NOT delivered to Gio
-/// clients on this desktop (monitor-proven Dec 23, 2026 — a
-/// Gio.Settings subscriber saw no `changed` signal across a
-/// mode flip while fresh reads showed the new value within
-/// seconds), so a running process's gsettings reads stay
-/// frozen at whatever they first returned, and the
-/// `changed` watch below is inert there. The file watch does
-/// fire, and the file it watches is by construction the new
-/// mode's render — so file-triggered re-applies resolve from
-/// the file itself, never from a cached settings read.
+/// alone, read fresh from disk. This is the authoritative
+/// signal on Gabriel's desktop, for a structural reason
+/// (established Dec 23, 2026): the machine has TWO settings
+/// stores. Homebrew's gio ships no dconf module, so
+/// Homebrew-stack processes — including the `gsettings` the
+/// Noctalia template engine invokes on a mode flip — read
+/// and write a fallback store the system never sees. The
+/// system dconf database (what the portal backends,
+/// libadwaita, and this process read) kept `prefer-dark`
+/// untouched through every flip of the day; its file was not
+/// modified once. colors.json is written by Noctalia itself,
+/// in the system world, and always renders the resolved
+/// mode's variant — so where the file exists it decides, at
+/// launch and on every file-watch trigger alike. (An earlier
+/// build blamed dead dconf notifications; the monitor that
+/// "proved" it was watching a store that never changed.)
 fn scheme_from_noctalia_file() -> Option<&'static str> {
     scheme_from_surface_hex(&noctalia_surface_hex()?)
 }
