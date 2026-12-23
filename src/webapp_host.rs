@@ -277,14 +277,35 @@ fn set_style_manager_scheme(scheme: &str) {
     });
 }
 
+/// The WebView's own background colour for a scheme. The view
+/// paints this behind/around the page wherever the page leaves
+/// the canvas unpainted, and it follows NOTHING by itself —
+/// probed live Dec 23, 2026: a transparent page composited pure
+/// white under a forced-dark style manager until the view
+/// background was set explicitly (Gabriel's report: "the text
+/// is following the dark mode, but the page background is
+/// not"). Kept identical to the fallback stylesheet's base
+/// colours in webkit_browser::apply_color_scheme so painted
+/// and unpainted areas agree.
+fn view_background(scheme: &str) -> gdk::RGBA {
+    if scheme == "dark" {
+        gdk::RGBA::new(0.102, 0.102, 0.102, 1.0) // #1a1a1a
+    } else {
+        gdk::RGBA::new(1.0, 1.0, 1.0, 1.0) // #ffffff
+    }
+}
+
 /// Resolve the desktop's current scheme and apply it whole:
-/// style manager (media queries) plus injected stylesheets
-/// (color-scheme property, light-dark(), form controls).
+/// style manager (media queries), injected stylesheets
+/// (color-scheme property, light-dark(), form controls), and
+/// the WebView's own background colour (the canvas the page
+/// does not paint).
 fn apply_desktop_scheme(webview: &WebView, settings: Option<&gio::Settings>) {
     let scheme = desktop_color_scheme(settings);
     eprintln!("[webapp-host] desktop colour scheme: {scheme}");
     set_style_manager_scheme(scheme);
     crate::webkit_browser::apply_color_scheme(webview, scheme);
+    webview.set_background_color(&view_background(scheme));
 }
 
 /// Re-apply the desktop scheme to `webview` whenever it moves:
@@ -416,13 +437,10 @@ fn build_state(app: &adw::Application, args: &HostArgs, cfg: &WebAppConfig) -> H
     webview.set_hexpand(true);
     webview.set_vexpand(true);
 
-    // Desktop colour scheme, part two: the injected
-    // stylesheets, in place before the first load (further
+    // Desktop colour scheme, part two: stylesheets and the
+    // view background, in place before the first load (further
     // below), then kept current live by the watches.
-    crate::webkit_browser::apply_color_scheme(
-        &webview,
-        desktop_color_scheme(scheme_settings.as_ref()),
-    );
+    apply_desktop_scheme(&webview, scheme_settings.as_ref());
     let scheme_monitor = watch_desktop_scheme(&webview, scheme_settings.clone());
 
     let window = gtk4::ApplicationWindow::new(app);
@@ -730,5 +748,19 @@ mod tests {
         assert_eq!(scheme_from_surface_hex(""), None);
         assert_eq!(scheme_from_surface_hex("#12"), None);
         assert_eq!(scheme_from_surface_hex("not-a-colour"), None);
+    }
+
+    #[test]
+    fn view_background_matches_fallback_bases() {
+        // #1a1a1a / #ffffff — the base colours the fallback
+        // stylesheet in webkit_browser::apply_color_scheme uses.
+        let dark = view_background("dark");
+        assert!((dark.red() - 0.102).abs() < 0.001);
+        assert!((dark.alpha() - 1.0).abs() < f32::EPSILON);
+        let light = view_background("light");
+        assert!((light.red() - 1.0).abs() < f32::EPSILON);
+        assert!((light.blue() - 1.0).abs() < f32::EPSILON);
+        // Anything not "dark" is light, as everywhere else here.
+        assert_eq!(view_background("sepia"), light);
     }
 }
