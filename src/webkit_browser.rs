@@ -428,7 +428,7 @@ impl WebKitBrowserWrapper {
     }
 
     /// Registers a callback fired with (estimated_progress 0.0-1.0,
-    /// is_loading) whenever either changes, for driving a top-of-page
+    /// is_loading) whenever either changes, for driving a bottom-of-window
     /// loading bar. Uses WebKitWebView's standard GObject property
     /// notify signals (estimated-load-progress / is-loading), which
     /// is a well-established, consistently-generated binding pattern

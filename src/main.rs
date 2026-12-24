@@ -469,12 +469,14 @@ fn build_window(
 
     overlay.set_child(Some(browser.widget()));
 
-    // Thin top-of-page loading bar, in the theme's accent color.
+    // Thin bottom-of-window loading bar, in the theme's accent color.
     // Non-intrusive by design: 2px tall, only visible while a page is
-    // actually loading, pinned to the very top edge.
+    // actually loading, pinned to the very bottom edge. (The insert-mode
+    // indicator is also bottom-anchored but sits 10px above the bottom
+    // edge, so it clears this 2px bar.)
     let loading_bar = ProgressBar::new();
     loading_bar.add_css_class("iron-loading-bar");
-    loading_bar.set_valign(Align::Start);
+    loading_bar.set_valign(Align::End);
     loading_bar.set_halign(Align::Fill);
     loading_bar.set_visible(false);
     overlay.add_overlay(&loading_bar);
