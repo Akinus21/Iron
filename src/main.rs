@@ -355,6 +355,25 @@ impl PageScrollHold {
     }
 }
 
+/// (Re)load Iron's own chrome CSS (loading bar, insert-mode
+/// indicator) into `provider`, with the theme accent colours baked
+/// in as hex from the ThemeManager palette. Baked hex instead of
+/// CSS var(--accent-color): GTK's parser rejects var() in colour
+/// position on older GTK builds (see the provider's call site in
+/// build_window). Called at window creation and again on every
+/// theme change, so the chrome tracks the theme live.
+fn load_iron_chrome_css(provider: &CssProvider, tm: &Rc<RefCell<ThemeManager>>) {
+    let palette = tm.borrow().palette();
+    provider.load_from_data(&format!(
+        ".iron-loading-bar {{ min-height: 3px; background-color: transparent; }}\n\
+         .iron-loading-bar > trough {{ min-height: 3px; background-color: transparent; border: none; }}\n\
+         .iron-loading-bar > trough > progress {{ background-color: {accent}; border-radius: 0; min-height: 3px; }}\n\
+         .iron-mode-indicator {{ background-color: alpha({accent}, 0.85); color: {on_accent}; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }}\n",
+        accent = palette.accent,
+        on_accent = palette.on_accent,
+    ));
+}
+
 fn build_window(
     app: &adw::Application,
     cfg: Rc<RefCell<Config>>,
@@ -470,10 +489,21 @@ fn build_window(
     overlay.set_child(Some(browser.widget()));
 
     // Thin bottom-of-window loading bar, in the theme's accent color.
-    // Non-intrusive by design: 2px tall, only visible while a page is
+    // Non-intrusive by design: 3px tall, only visible while a page is
     // actually loading, pinned to the very bottom edge. (The insert-mode
     // indicator is also bottom-anchored but sits 10px above the bottom
-    // edge, so it clears this 2px bar.)
+    // edge, so it clears this bar.)
+    //
+    // Two visibility guards, both learned from a "bar is never seen"
+    // report (Dec 24, 2026; reproduced headless — the mechanism worked,
+    // but a 2px sliver at WebKit's raw estimate is easy to miss on a
+    // real load): while loading, the filled fraction never drops below
+    // MIN_FRACTION (WebKit estimates sit near 0 until first data, then
+    // jump), and when a load completes the full bar lingers briefly
+    // before hiding, so a fast load still registers as a flash of
+    // accent at the bottom edge instead of nothing at all.
+    const LOADING_BAR_MIN_FRACTION: f64 = 0.08;
+    const LOADING_BAR_LINGER: std::time::Duration = std::time::Duration::from_millis(500);
     let loading_bar = ProgressBar::new();
     loading_bar.add_css_class("iron-loading-bar");
     loading_bar.set_valign(Align::End);
@@ -482,9 +512,26 @@ fn build_window(
     overlay.add_overlay(&loading_bar);
     {
         let loading_bar = loading_bar.clone();
+        let hide_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         browser.connect_progress(move |progress, is_loading| {
-            loading_bar.set_visible(is_loading);
-            loading_bar.set_fraction(progress);
+            if is_loading {
+                if let Some(id) = hide_source.borrow_mut().take() {
+                    id.remove();
+                }
+                loading_bar.set_visible(true);
+                loading_bar.set_fraction(progress.max(LOADING_BAR_MIN_FRACTION));
+            } else if loading_bar.is_visible() {
+                loading_bar.set_fraction(1.0);
+                if hide_source.borrow().is_none() {
+                    let bar = loading_bar.clone();
+                    let hide = hide_source.clone();
+                    let id = glib::timeout_add_local_once(LOADING_BAR_LINGER, move || {
+                        bar.set_visible(false);
+                        *hide.borrow_mut() = None;
+                    });
+                    *hide_source.borrow_mut() = Some(id);
+                }
+            }
         });
     }
 
@@ -646,22 +693,22 @@ fn build_window(
         STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
-    // Separate static provider for Iron's own chrome (loading bar,
-    // mode indicator) — kept apart from noctalia_provider above since
-    // that one gets fully replaced wholesale on every "reload-theme"
-    // (ReloadTheme command), which would otherwise wipe these classes
-    // out until the next reload. References var(--accent-color) etc,
-    // which noctalia_provider defines — GTK4 custom properties from
-    // one provider are visible to selectors in another as long as
-    // both target the same widget tree, so this still tracks theme
-    // changes correctly despite being a separate, static provider.
+    // Separate provider for Iron's own chrome (loading bar, mode
+    // indicator) — kept apart from noctalia_provider above since that
+    // one gets fully replaced wholesale on every theme reload, which
+    // would otherwise wipe these classes out until the next reload.
+    // The accent colours are baked in as hex from the ThemeManager
+    // palette (see load_iron_chrome_css) rather than referenced via
+    // CSS var(--accent-color): GTK's CSS parser rejects var() in a
+    // colour position on older GTK (4.14 logs "Theme parser error:
+    // Expected a valid color" and the fill silently falls back), so
+    // the variable route made the loading bar's colour depend on the
+    // GTK build's var() handling. The provider is reloaded with the
+    // fresh palette on every theme change (the on_change callback
+    // below and the ReloadTheme command), so it still tracks the
+    // theme live.
     let iron_chrome_provider = CssProvider::new();
-    iron_chrome_provider.load_from_data(
-        ".iron-loading-bar { min-height: 2px; background-color: transparent; }\n\
-         .iron-loading-bar > trough { min-height: 2px; background-color: transparent; border: none; }\n\
-         .iron-loading-bar > trough > progress { background-color: var(--accent-color, #3584e4); border-radius: 0; min-height: 2px; }\n\
-         .iron-mode-indicator { background-color: alpha(var(--accent-color, #3584e4), 0.85); color: var(--accent-fg-color, #ffffff); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }\n",
-    );
+    load_iron_chrome_css(&iron_chrome_provider, &tm);
     gtk4::style_context_add_provider_for_display(
         &gtk4::prelude::RootExt::display(&window),
         &iron_chrome_provider,
@@ -690,6 +737,7 @@ fn build_window(
 
     let tm_watch = tm.clone();
     let noctalia_provider_watch = noctalia_provider.clone();
+    let iron_chrome_provider_clone = iron_chrome_provider.clone();
     let cfg_watch = cfg.clone();
 
     let browser_watch = browser.clone();
@@ -1142,6 +1190,7 @@ fn build_window(
                     let compat_mgr_cmd = compat_mgr_clone.clone();
                     let cef_domains_cmd = cef_domains_mgr.clone();
                     let noctalia_provider_cmd = noctalia_provider.clone();
+                    let iron_chrome_provider_cmd = iron_chrome_provider_clone.clone();
                     let history_mgr_changed = history_mgr_clone.clone();
                     let bookmark_mgr_changed = bookmark_mgr_clone.clone();
                     let entry_state = state.clone();
@@ -1452,6 +1501,7 @@ fn build_window(
                                 command::Command::ReloadTheme => {
                                     tm_cmd.borrow_mut().load();
                                     tm_cmd.borrow().apply_gtk_css(&noctalia_provider_cmd);
+                                    load_iron_chrome_css(&iron_chrome_provider_cmd, &tm_cmd);
                                     eprintln!("Theme reloaded manually");
                                 }
                                 command::Command::Recolor => {
@@ -1804,24 +1854,25 @@ fn build_window(
     // first. Grab focus explicitly so keybindings work immediately.
     browser_watch.widget().grab_focus();
     if let Some(browser_watch_wk) = browser_watch.as_webkit() {
-        if show_welcome {
-            // The welcome page bakes the theme palette into its
-            // generated HTML, so a CSS-variable refresh cannot
-            // reach it: regenerate the document on every theme
-            // change for as long as this window is still showing
-            // it. The callback runs after ThemeManager::load()
-            // has rebuilt the palette (see noctalia.rs).
-            let tm_cb = tm_watch.clone();
-            let history_cb = history_mgr.clone();
-            let cfg_cb = cfg_watch.clone();
-            let browser_cb = browser_watch.clone();
-            let welcome_cb = welcome_active.clone();
-            tm_watch.borrow_mut().set_on_change(Rc::new(move || {
-                if *welcome_cb.borrow() {
-                    browser_cb.load_html(&welcome_html(&tm_cb, &history_cb, &cfg_cb));
-                }
-            }));
-        }
+        // Theme-change callback, fired by the colors.json watch
+        // after ThemeManager::load() has rebuilt the palette (see
+        // noctalia.rs). Two surfaces bake palette colours in and so
+        // cannot ride the theme CSS refresh: Iron's chrome provider
+        // (accent hex in the loading bar / mode indicator CSS) and,
+        // while it is showing, the welcome page's generated HTML.
+        // Both regenerate here.
+        let tm_cb = tm_watch.clone();
+        let chrome_cb = iron_chrome_provider.clone();
+        let history_cb = history_mgr.clone();
+        let cfg_cb = cfg_watch.clone();
+        let browser_cb = browser_watch.clone();
+        let welcome_cb = welcome_active.clone();
+        tm_watch.borrow_mut().set_on_change(Rc::new(move || {
+            load_iron_chrome_css(&chrome_cb, &tm_cb);
+            if *welcome_cb.borrow() {
+                browser_cb.load_html(&welcome_html(&tm_cb, &history_cb, &cfg_cb));
+            }
+        }));
         ThemeManager::start_watch(tm_watch, browser_watch_wk, &noctalia_provider_watch, cfg_watch);
     } else {
         eprintln!("Theme watch (recolor-on-change) not available for CEF-backed tabs yet");
