@@ -3,13 +3,24 @@ use crate::engine::Browser;
 /// JavaScript module for hint overlays — injected on activate, self-contained.
 /// Supports:
 /// - hint generation, filtering, and auto-click on single visible match
-/// - selection tracking (arrow keys)   
+/// - selection tracking (arrow keys)
 /// - commit-on-Enter (click currently selected / exact matching / last visible)
+/// - badge tracking: badges are repositioned from their elements'
+///   live rects on scroll/resize and on a timer while a session
+///   lives, and off-viewport elements stop being matchable. A
+///   badge is only a picture of an element's position at one
+///   instant; pages keep moving after activation (late images,
+///   fonts, lazy content, scrolling), and a stale badge sits on
+///   the wrong element while its click still goes to the right
+///   one — the December 2026 "hints click the wrong places"
+///   failure on the handheld, reproduced on-device before this
+///   tracking existed.
 const HINT_JS_MODULE: &str = r#"
 (function() {
   const CHARS = "asdfjklghqwer";
   let _hints = [];
   let _selection = -1;
+  let _reposQueued = false;
   // Gamepad mode (docs/gamepad-mode.md): set by Rust after this
   // module is injected and before __iron_hints_activate() runs.
   // Guarded so re-injection on the same page doesn't reset a flag
@@ -116,10 +127,28 @@ const HINT_JS_MODULE: &str = r#"
         'border-radius:3px',
         'box-shadow:0 1px 3px rgba(0,0,0,.4)',
       ]).join(';');
-      // Track each hint's raw label, element, and DOM node
-      _hints.push({ el: el, label: label, div: div, visible: true });
+      // Track each hint's raw label, element, and DOM node.
+      // `onscreen` is maintained by __iron_hints_reposition: a
+      // hint whose element is off-viewport (or gone) is not
+      // matchable, because its badge cannot be seen where the
+      // element actually is.
+      _hints.push({ el: el, label: label, div: div, visible: true, onscreen: true });
       document.body.appendChild(div);
     }
+    // Badges are positioned from getBoundingClientRect at
+    // activation time, but a real page is not finished moving
+    // when hints come up: images and fonts land late, lazy
+    // content pushes rows down, and scrolling moves everything.
+    // A badge left at its activation coordinates ends up sitting
+    // on a DIFFERENT element while its click still goes to the
+    // element it was assigned to — the "hints click the wrong
+    // places" failure. Track the elements instead: reposition
+    // on scroll and resize immediately, and re-check on a timer
+    // while the session lives so layout shift is caught too.
+    window.addEventListener('scroll', __iron_hints_on_move, true);
+    window.addEventListener('resize', __iron_hints_on_move);
+    if (window.__iron_hint_track_timer) clearInterval(window.__iron_hint_track_timer);
+    window.__iron_hint_track_timer = setInterval(window.__iron_hints_reposition, 250);
     if (gp) {
       // The entered-sequence readout: gamepad mode's equivalent
       // of watching your typed prefix in keyboard mode. Shows the
@@ -171,11 +200,61 @@ const HINT_JS_MODULE: &str = r#"
     }
   };
 
-  window.__iron_hints_filter = function(prefix) {
+  // Scroll/resize handler: coalesce bursts through rAF — a
+  // scroll produces a stream of events and one reposition per
+  // frame is plenty.
+  function __iron_hints_on_move() {
+    if (_reposQueued) return;
+    _reposQueued = true;
+    requestAnimationFrame(function() {
+      _reposQueued = false;
+      window.__iron_hints_reposition();
+    });
+  }
+
+  // Re-derive every badge's position from its element's CURRENT
+  // rect, and refresh which hints are matchable. A hint is
+  // matchable only while its element is actually on screen: an
+  // element that scrolled out of the viewport, collapsed, or
+  // left the DOM must not be followable, because the user cannot
+  // see its badge where the element now is. The refresh runs
+  // through the filter WITHOUT its follow side effect — a page
+  // settling may reduce the on-screen matches to one, and that
+  // must never click anything by itself; only a keypress (the
+  // filter proper, or commit) may follow a hint.
+  window.__iron_hints_reposition = function() {
+    if (_hints.length === 0) return;
+    for (const h of _hints) {
+      if (!h.el.isConnected) {
+        h.onscreen = false;
+        h.div.style.display = 'none';
+        continue;
+      }
+      const rect = h.el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) {
+        h.onscreen = false;
+        h.div.style.display = 'none';
+        continue;
+      }
+      h.onscreen = rect.bottom > 0 && rect.right > 0
+        && rect.top < window.innerHeight && rect.left < window.innerWidth;
+      if (h.onscreen) {
+        h.div.style.left = Math.max(0, rect.left) + 'px';
+        h.div.style.top = Math.max(0, rect.top) + 'px';
+      }
+    }
+    __iron_hints_apply(window.__iron_hints_typed, false);
+  };
+
+  // The one place badge visibility is decided: a hint shows when
+  // its label matches the typed prefix AND its element is on
+  // screen. `mayFollow` is the filter's auto-click on a single
+  // remaining match; reposition passes false (see above).
+  function __iron_hints_apply(prefix, mayFollow) {
     let visible = 0;
     let last = null;
     for (const h of _hints) {
-      if (h.label.startsWith(prefix)) {
+      if (h.onscreen && h.label.startsWith(prefix)) {
         h.div.style.display = '';
         h.visible = true;
         visible++;
@@ -188,11 +267,15 @@ const HINT_JS_MODULE: &str = r#"
     // Reset selection to first visible on any prefix change
     _selection = -1;
     __iron_hints_update_selection();
-    if (visible === 1 && last) {
+    if (mayFollow && visible === 1 && last) {
       last.el.click();
       window.__iron_hints_deactivate();
       window.__iron_hints_notify_done();
     }
+  }
+
+  window.__iron_hints_filter = function(prefix) {
+    __iron_hints_apply(prefix, true);
   };
 
   window.__iron_hints_select_next = function() {
@@ -259,6 +342,12 @@ const HINT_JS_MODULE: &str = r#"
   };
 
   window.__iron_hints_deactivate = function() {
+    window.removeEventListener('scroll', __iron_hints_on_move, true);
+    window.removeEventListener('resize', __iron_hints_on_move);
+    if (window.__iron_hint_track_timer) {
+      clearInterval(window.__iron_hint_track_timer);
+      window.__iron_hint_track_timer = null;
+    }
     if (window.__iron_hint_focus_trap) {
       document.removeEventListener('focus', window.__iron_hint_focus_trap, true);
       window.__iron_hint_focus_trap = null;
@@ -468,5 +557,50 @@ impl HintManager {
         self.typed.clear();
         self.seq.clear();
         browser.execute_js("if (window.__iron_hints_deactivate) window.__iron_hints_deactivate();");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HINT_JS_MODULE;
+
+    // The badge-tracking machinery is JS inside a WebKit page, so
+    // it has no Rust-callable surface to unit-test; these pins
+    // keep the wiring from being quietly dropped in a future
+    // edit of the module. The behavioural proof is on-device
+    // (activate hints on a page whose layout shifts after
+    // activation; the badges must stay on their elements and a
+    // code must follow the element its badge is seen on).
+    #[test]
+    fn hint_module_tracks_badge_positions() {
+        // Reposition derives badge placement from the element's
+        // live rect, not the activation-time snapshot.
+        assert!(HINT_JS_MODULE.contains("__iron_hints_reposition"));
+        assert!(HINT_JS_MODULE.contains("getBoundingClientRect"));
+        // Scroll and resize reposition immediately; the timer
+        // catches layout shift (late images/fonts) that fires
+        // neither.
+        assert!(HINT_JS_MODULE.contains("addEventListener('scroll', __iron_hints_on_move, true)"));
+        assert!(HINT_JS_MODULE.contains("addEventListener('resize', __iron_hints_on_move)"));
+        assert!(HINT_JS_MODULE.contains("setInterval(window.__iron_hints_reposition, 250)"));
+        // Deactivation tears the tracking down again — listeners
+        // and timer must not outlive the session.
+        assert!(HINT_JS_MODULE.contains("removeEventListener('scroll', __iron_hints_on_move, true)"));
+        assert!(HINT_JS_MODULE.contains("removeEventListener('resize', __iron_hints_on_move)"));
+        assert!(HINT_JS_MODULE.contains("clearInterval(window.__iron_hint_track_timer)"));
+    }
+
+    #[test]
+    fn hint_matching_requires_element_on_screen() {
+        // The visibility decision is shared and onscreen-gated:
+        // an off-viewport element's hint neither shows nor
+        // counts toward the single-match auto-follow.
+        assert!(HINT_JS_MODULE.contains("h.onscreen && h.label.startsWith(prefix)"));
+        // The follow side effect belongs to keypress-driven
+        // filtering only; reposition refreshes through the same
+        // path with mayFollow = false so a settling page can
+        // never click anything by itself.
+        assert!(HINT_JS_MODULE.contains("__iron_hints_apply(window.__iron_hints_typed, false)"));
+        assert!(HINT_JS_MODULE.contains("if (mayFollow && visible === 1 && last)"));
     }
 }

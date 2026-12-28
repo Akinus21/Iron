@@ -162,6 +162,24 @@ no selection cursor and no stepping; the readout and the badges
 are the whole interface, mirroring what keyboard mode shows (the
 typed prefix, visible through its narrowing effect).
 
+Badges track their elements while a session lives (both modes —
+the module is shared). A badge is placed from the element's
+`getBoundingClientRect()` at activation, but a real page keeps
+moving afterwards: images and fonts land late, lazy content
+pushes rows around, and scrolling moves everything. Before
+tracking existed, a badge stayed at its activation coordinates
+while its click still went to the assigned element, so after any
+shift the code shown on one element followed another — the
+December 2026 "hints click the wrong places" report, reproduced
+on-device with a page whose layout shifted after activation
+(the badge read on link S01 fetched S09's target). The hint
+module now repositions badges from live rects on scroll and
+resize and on a 250 ms timer during the session, and an element
+that is off-viewport, collapsed, or detached stops being
+matchable until it is on screen again. The reposition refresh
+never follows anything by itself: only a keypress-driven filter
+or a commit can click.
+
 ## Focus model
 
 Hints *are* Iron's focus model for page content, in both modes.
