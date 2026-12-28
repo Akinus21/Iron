@@ -8,27 +8,31 @@ follow. A console feature that requires a keyboard is not a console
 feature. Gamepad mode is Iron itself changing behaviour, not another
 layer of keystroke emulation on top of it.
 
+Hint model corrected by Gabriel the same day, in his words: "The
+hints shouldn't be stepped through, they should be button
+combinations, just like keyboard mode, except the button
+combinations apply to the gamepad. For example, instead of a hint
+saying 'sa', it might say 'ba'. sa would be the keys that I would
+type to follow that link, whereas ba would be the buttons I hit to
+follow that link." Examples he gave: `RBa`, `LBy`, `RTx`, `UPb`,
+`abxy`, `axRBUP`. An earlier step-through/cycling design was built
+and then replaced by this model before it was ever used with the
+pad; nothing of it remains.
+
 ## The platform contract
 
 On the handheld, the pad reaches applications as ordinary keyboard
-and mouse events, translated by InputPlumber/Tongs (the Tongs shell
-profile maps buttons to keys: A = Enter, B = Escape, stick/D-pad =
-arrows in the Iron layer, and so on). There is no raw-gamepad API in
-the stack that an application can consume. Gamepad mode therefore
-does **not** read a controller. It changes how Iron *interprets and
-presents* the key events it already receives:
+and mouse events, translated by InputPlumber/Tongs. There is no
+raw-gamepad API in the stack that an application can consume.
+Gamepad mode therefore does **not** read a controller. It changes
+how Iron *interprets and presents* the key events it already
+receives: hint labels are written in a gamepad alphabet, and the
+key events the pad sends are translated back into that alphabet.
 
-- hint selection is by navigation keys, never by typing letters;
-- the current hint target is highlighted strongly enough to read
-  across a room;
-- Iron's mode key handling follows button semantics (confirm /
-  cancel / step) instead of vim-style letter filtering.
-
-If a real gamepad input path ever lands in the stack (InputPlumber
-exposing a virtual device Iron could read distinctly, say), the
-presentation and state model below carries over unchanged; only the
-key classification source would move. That is future work, noted
-here so nobody builds on a path that does not exist today.
+If a real gamepad input path ever lands in the stack, the label and
+matching model below carries over unchanged; only the translation
+table's source would move. That is future work, noted here so
+nobody builds on a path that does not exist today.
 
 ## Entry and exit
 
@@ -43,80 +47,128 @@ this order (`crate::gamepad::resolve_gamepad_mode`):
    (Settings → Gamepad Mode), which writes the same field.
 
 There is no auto-detection: Iron also runs on Gabriel's desktop,
-where gamepad mode must never interfere with keyboard/mouse use, and
-a heuristic that guesses wrong on the desktop is worse than a switch
-that is simply off. On the handheld the config field is set once;
-the mode is then always on for that installation — there is no
-per-session entry/exit gesture, because the pad is the primary
+where gamepad mode must never interfere with keyboard/mouse use,
+and a heuristic that guesses wrong on the desktop is worse than a
+switch that is simply off. On the handheld the config field is set
+once; the mode is then always on for that installation — there is
+no per-session entry/exit gesture, because the pad is the primary
 input device there, not a guest. The mode indicator badge shows
 `-- GAMEPAD --` (bottom-right, same widget as `-- INSERT --`;
 insert mode takes precedence while active).
 
-What the switch changes is deliberately narrow: hint-mode key
-handling and hint presentation. Everything else — bindings,
-insert mode, find, the command palette — behaves identically, so a
-physical keyboard plugged into the handheld still works exactly as
-on the desktop (letters in hint mode are *ignored*, not remapped;
-see below).
+What the switch changes is deliberately narrow: hint labels and
+hint input. Everything else — bindings, insert mode, find, the
+command palette — behaves identically, so a physical keyboard
+plugged into the handheld still works exactly as on the desktop
+(with one exception: while gamepad hints are up, letter keys are
+swallowed rather than treated as hint input, because the session's
+alphabet is buttons; Escape/Backspace/Enter keep their keyboard
+hint meanings).
 
-## Hint navigation model (the v1 deliverable)
+## The button alphabet
 
-In gamepad mode, activating hints (Ctrl+F by default) changes three
-things versus keyboard hint mode:
+Hint input happens with the pad in the Tongs **Iron layer**
+(`niello-keys` profile — the layer whose A button is the hint
+binding itself). The translation table below was read from the
+live profile on Gabriel's Ally on 2026-12-28 and is the ground
+truth hint correctness depends on; it is also encoded, with the
+profile as its citation, in `gamepad::token_for_key`:
 
-1. **Badges show position numbers, not letters.** Each hint badge
-   displays its 1-based ordinal among the visible hints. The number
-   is informational (it tells the user where they are in the set);
-   it is never typed.
-2. **A selection exists from the first moment.** The first visible
-   hint is auto-selected on activation. The selected hint is
-   unmistakable: lime badge (`#A8E000` on `#0C070D`, Purple Haze),
-   scaled up, and its *target element* gets a lime outline — the
-   user sees which link will be followed, not just which badge is
-   lit.
-3. **Keys are classified, not filtered**
-   (`crate::gamepad::classify_hint_key`):
-   - Down / Right / Tab → next hint (wraps from last to first)
-   - Up / Left / Shift+Tab → previous hint (wraps from first to last)
-   - Return / KP Enter → follow the selected hint
-   - Escape → cancel, hints removed, nothing followed
-   - **Every other key is swallowed with no effect.** Letter keys in
-     particular never build a filter prefix. There is no typed
-     state in gamepad hint mode at all: no prefix, no Backspace
-     editing (Backspace is swallowed like any other key).
+| Button | Profile sends | Iron receives | Token |
+|--------|---------------|---------------|-------|
+| A | Ctrl+F | `f` + Ctrl | `a` |
+| B | `/` | `slash` | `b` |
+| X | Ctrl+R | `r` + Ctrl | `x` |
+| Y | Shift+`;` | `colon` + Shift | `y` |
+| LB | Ctrl+D | `d` + Ctrl | `LB` |
+| RB | Ctrl+N | `n` + Ctrl | `RB` |
+| LT | Ctrl+`\` | `\` + Ctrl | `LT` |
+| RT | Ctrl+I | `i` + Ctrl | `RT` |
+| D-pad Up | PageUp | `pageup` | `UP` |
+| D-pad Down | PageDown | `pagedown` | `DOWN` |
+| D-pad Left | Alt+Left | `left` + Alt | `LEFT` |
+| D-pad Right | Alt+Right | `right` + Alt | `RIGHT` |
 
-Selection state lives in Rust (`hints::HintNav`: visible count +
-selected index, with wrap-around), not in the page. On activation
-Rust asks the page for the visible hint count
-(`__iron_hints_visible_count()` via `execute_js_with_result`) and
-then drives the page renderer with absolute selections
-(`__iron_hints_select_index(i)`). The page-side selection styling
-follows; it does not decide. This keeps the cycling order and
-wrap-around unit-testable in Rust, where the rest of Iron's mode
-logic is tested, instead of only in injected JS.
+Modifier matching is exact, the same rule config bindings use: a
+Ctrl+Shift+F is not the A button. Buttons whose profile targets
+are dbus actions (Guide, View, Menu, L3) never reach Iron as key
+events, so they cannot be tokens; stick directions send scroll and
+tab keys and are not tokens either. R3 sends Ctrl+Comma — not a
+token, but a key Iron receives, so it has a job (see Commit).
 
-Commit follows the existing JS commit path (selected hint → click →
-the page reports completion through the hint bridge, clearing
-Rust-side state). Cancel is the existing deactivate path. Both are
-the same exits keyboard hint mode already had; only the road to
-them changed.
+The alphabet, in label-assignment order (`gamepad::TOKENS`):
 
-If the count query fails or has not landed yet (page without the
-injected module, an engine without JS results), navigation falls
-back to the legacy page-side select-next/previous functions, which
-wrap identically. The mode degrades to "works like before" rather
-than trapping the user.
+```
+a  b  x  y  LB  RB  LT  RT  UP  DOWN  LEFT  RIGHT
+```
+
+Face buttons lowercase, the rest spelled as the pad names them —
+Gabriel's spellings. The set is **prefix-free**: no token is a
+prefix of another (the one-character tokens are a/b/x/y; every
+multi-character token starts with L, R, U, or D). That is what
+makes concatenated labels unambiguous — `RBa` can only be RB+a,
+never R+B+a, because R and B are not tokens. A test tokenizes
+every generated label back to its buttons to keep this true.
+
+## Labels and prefix matching
+
+Labels are generated exactly the way keyboard mode generates its
+letter labels, with tokens in place of characters
+(`gamepad::gamepad_labels`, mirrored by `gamepadLabels` in the
+hint JS — the two must agree, and Rust tests pin the scheme):
+
+- every 1-token label first, in alphabet order;
+- then every 2-token label, earlier positions varying slowest
+  (`aa`, `ab`, `ax`, …, `aRIGHT`, `ba`, …);
+- then 3-token, then 4-token.
+
+Label length therefore scales with the number of targets on the
+page, as Gabriel specified ("few targets → short labels, many
+targets → 3–4 token labels"): 1 token covers 12 targets, 2 cover
+156, 3 cover 1,884, 4 cover 22,620. (Keyboard mode's 13 characters
+cap out at 182 labels; pages with more targets than labels simply
+leave the overflow unhinted, in both modes.)
+
+Matching is keyboard mode's matching, unchanged — the same JS
+filter and commit code serves both alphabets, because a token
+sequence's concatenation is matched as a prefix string against
+the concatenated labels, and prefix-freedom makes string-prefix
+and token-prefix the same relation:
+
+- Each button press appends its token and narrows the visible
+  badges to labels starting with the entered sequence.
+- When exactly one candidate remains, it is followed immediately
+  (the filter's single-match auto-click).
+- **Commit** (Enter on a keyboard; **R3** on the pad — Ctrl+Comma,
+  see the table note) follows the hint whose label the entered
+  sequence *exactly* equals. This matters for short labels that
+  prefix longer ones: with 20 targets, `a` is a complete label
+  and also the start of `aa`, `ab`, … — narrowing alone can never
+  fire it, exactly as in keyboard mode, where Enter exists for
+  the same reason.
+- **Backspace** unwinds one whole token (base-profile X sends
+  Backspace, as does a keyboard).
+- **Escape cancels**, removing the hints and following nothing
+  (base-profile B sends Escape; on the pad that is: tap L3 to
+  leave the Iron layer, then B. A keyboard's Esc works anywhere.)
+- Any other key is swallowed with no effect. Modifier-only
+  presses (the pad's chords arrive as staggered key events, so
+  Iron sees the Ctrl press before the F) are among them.
+
+Feedback while entering a sequence is the narrowing badge set
+plus an on-page readout at the bottom of the viewport showing the
+tokens entered so far, spaced for readability (`RB a`). There is
+no selection cursor and no stepping; the readout and the badges
+are the whole interface, mirroring what keyboard mode shows (the
+typed prefix, visible through its narrowing effect).
 
 ## Focus model
 
-Hints *are* Iron's focus model for page content, and v1 keeps that:
-there is no separate gamepad focus ring for arbitrary page elements.
-Outside hint mode, navigation keys keep their existing meanings
-(scroll bindings, Alt+Left/Right history, Tab falls through to the
-page as on desktop). Insert mode is unchanged — entering a text
-field is still Ctrl+I / a trusted click, and on the handheld text
-entry itself is the on-screen keyboard's job (wvkbd, View button),
-not Iron's.
+Hints *are* Iron's focus model for page content, in both modes.
+Outside hint mode nothing changes: navigation keys keep their
+existing meanings, Tab falls through to the page, insert mode is
+still Ctrl+I / a trusted click, and text entry on the handheld is
+the on-screen keyboard's job (wvkbd, View button), not Iron's.
 
 ## Iron's own surfaces
 
@@ -127,20 +179,24 @@ not Iron's.
   No gamepad-specific changes in v1.
 - **Settings overlay**: GTK widgets, Tab/arrow navigation via GTK,
   Escape closes (window-level handler). The Gamepad Mode switch
-  itself lives here. No gamepad-specific changes in v1 beyond that.
+  itself lives here. No gamepad-specific changes in v1 beyond
+  that.
 - **Find**: the find entry holds focus while open, so queries are
   typed (OSK on the handheld) and Enter advances through matches
   via the entry's activate signal. The window-level n/p shortcuts
-  only apply while the webview holds focus — pre-existing behaviour,
-  unchanged by gamepad mode, recorded here so it isn't mistaken
-  for a gamepad-mode gap later.
+  only apply while the webview holds focus — pre-existing
+  behaviour, unchanged by gamepad mode, recorded here so it isn't
+  mistaken for a gamepad-mode gap later.
 
 ## Explicitly out of scope for v1
 
-- Spatial/directional hint navigation (jump to the hint *above* the
-  current one rather than the next in DOM order). Sequential
-  stepping is the console model Gabriel asked for; spatial nav is a
-  v2 candidate once stepping has been lived with.
+- Step-through/cycling hint selection — explicitly rejected by
+  Gabriel in favour of this model (see the correction note at the
+  top).
+- Tokens for buttons that don't reach Iron as keys (Guide, View,
+  Menu, L3, stick directions). If the niello-keys profile changes
+  what a button sends, `gamepad::token_for_key` and the table
+  above must change with it — they are a matched pair.
 - A gamepad-specific focus ring outside hint mode.
 - Raw gamepad input (no such path exists in the stack — see the
   platform contract above).

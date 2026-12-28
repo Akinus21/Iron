@@ -31,6 +31,31 @@ const HINT_JS_MODULE: &str = r#"
     return out;
   }
 
+  // Gamepad mode: labels are button-token sequences from
+  // window.__iron_hint_tokens (set by Rust from
+  // gamepad::TOKENS before activation). Same generation scheme as
+  // gamepad::gamepad_labels in Rust — singles first, then
+  // 2/3/4-token labels with earlier positions varying slowest —
+  // and the two must agree: Rust prefix-matches the entered
+  // sequence against exactly these strings.
+  function gamepadLabels(count) {
+    const T = window.__iron_hint_tokens || [];
+    const out = [];
+    if (T.length === 0) return out;
+    for (const t of T) { out.push(t); if (out.length >= count) return out; }
+    for (let len = 2; len <= 4; len++) {
+      const idx = new Array(len).fill(0);
+      for (;;) {
+        out.push(idx.map(function(i) { return T[i]; }).join(''));
+        if (out.length >= count) return out;
+        let p = len - 1;
+        while (p >= 0 && ++idx[p] === T.length) { idx[p] = 0; p--; }
+        if (p < 0) break;
+      }
+    }
+    return out;
+  }
+
   window.__iron_hints_activate = function() {
     const gp = window.__iron_hints_gamepad;
     window.__iron_hints_deactivate();
@@ -51,7 +76,7 @@ const HINT_JS_MODULE: &str = r#"
     const els = document.querySelectorAll(
       'a[href], button, input:not([type="hidden"]), textarea, [role="button"], [onclick], summary, [tabindex]',
     );
-    const lbls = labels(els.length);
+    const lbls = gp ? gamepadLabels(els.length) : labels(els.length);
     _hints = [];
     _selection = -1;
     let i = 0;
@@ -64,12 +89,10 @@ const HINT_JS_MODULE: &str = r#"
       const label = lbls[i++];
       const div = document.createElement('div');
       div.className = '__iron_hint';
-      // Gamepad badges show the hint's 1-based position among the
-      // visible set, never its keyboard label: the number tells the
-      // user where they are in the stepping order, and nothing in
-      // gamepad mode is ever typed. _hints.length is the pre-push
-      // count, so +1 is this hint's ordinal.
-      div.textContent = gp ? String(_hints.length + 1) : label;
+      // The badge shows the label itself in both modes: keyboard
+      // letters in keyboard mode, button tokens in gamepad mode
+      // ("RBa" — the buttons to press, in order).
+      div.textContent = label;
       div.style.cssText = [
         'position:fixed',
         'z-index:2147483647',
@@ -97,31 +120,43 @@ const HINT_JS_MODULE: &str = r#"
       _hints.push({ el: el, label: label, div: div, visible: true });
       document.body.appendChild(div);
     }
-    // Gamepad mode always has a selection: stepping starts from
-    // the first hint, so Enter is meaningful from the first moment
-    // and the user never faces a wall of badges with none lit.
-    if (gp && _hints.length > 0) {
-      _hints[0].selected = true;
+    if (gp) {
+      // The entered-sequence readout: gamepad mode's equivalent
+      // of watching your typed prefix in keyboard mode. Shows the
+      // tokens pressed so far ("RB a") at the bottom of the
+      // viewport; hidden until the first token lands. Rust drives
+      // it via __iron_hints_seq.
+      const seq = document.createElement('div');
+      seq.className = '__iron_hint_seq';
+      seq.style.cssText = [
+        'position:fixed',
+        'z-index:2147483647',
+        'left:50%',
+        'bottom:18px',
+        'transform:translateX(-50%)',
+        'background:#0C070D',
+        'color:#A8E000',
+        'font:bold 16px monospace',
+        'padding:4px 14px',
+        'border:2px solid #6B3FA0',
+        'border-radius:6px',
+        'pointer-events:none',
+        'box-shadow:0 2px 6px rgba(0,0,0,.5)',
+        'display:none',
+      ].join(';');
+      document.body.appendChild(seq);
+      window.__iron_hint_seq_el = seq;
     }
     __iron_hints_update_selection();
   };
 
-  // Gamepad mode: Rust owns the selection index (hints::HintNav)
-  // and asks for the visible count once, right after activation.
-  window.__iron_hints_visible_count = function() {
-    return _hints.filter(function(h) { return h.visible; }).length;
-  };
-
-  // Gamepad mode: select the i-th visible hint absolutely (the
-  // index wraps, so a stale count from Rust can never select
-  // nothing or throw).
-  window.__iron_hints_select_index = function(i) {
-    const vis = _hints.filter(function(h) { return h.visible; });
-    if (vis.length === 0) return;
-    const idx = ((i % vis.length) + vis.length) % vis.length;
-    for (const h of _hints) { h.selected = false; }
-    vis[idx].selected = true;
-    __iron_hints_update_selection();
+  // Gamepad mode: show the partially-entered token sequence in the
+  // readout ("" hides it). Called by Rust on every token push/pop.
+  window.__iron_hints_seq = function(text) {
+    const el = window.__iron_hint_seq_el;
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = text ? '' : 'none';
   };
 
   // Tell Rust the hint session ended on the JS side (a click went
@@ -203,29 +238,12 @@ const HINT_JS_MODULE: &str = r#"
   window.__iron_hints_update_selection = function() {
     const vis = _hints.filter(function(h) { return h.visible; });
     if (window.__iron_hints_gamepad) {
-      // Gamepad selection must be unmistakable at distance: the
-      // badge inverts to lime and grows, and the *target element*
-      // gets a lime outline, so the user sees which link will be
-      // followed, not just which badge is lit. Direct property
-      // sets (not the cssText string surgery below) because the
-      // gamepad badge colours aren't the ones that path rewrites.
-      for (const h of vis) {
-        if (h.selected) {
-          h.div.style.background = '#A8E000';
-          h.div.style.color = '#0C070D';
-          h.div.style.borderColor = '#A8E000';
-          h.div.style.transform = 'scale(1.35)';
-          h.el.style.outline = '3px solid #A8E000';
-          h.el.style.outlineOffset = '2px';
-        } else {
-          h.div.style.background = '#0C070D';
-          h.div.style.color = '#A8E000';
-          h.div.style.borderColor = '#6B3FA0';
-          h.div.style.transform = '';
-          h.el.style.outline = '';
-          h.el.style.outlineOffset = '';
-        }
-      }
+      // Gamepad mode has no selection to render: feedback is the
+      // narrowing badge set plus the sequence readout. (Falling
+      // through would also be a no-op — nothing is ever marked
+      // selected, and the cssText surgery below targets the
+      // keyboard badge colours — but the early return keeps that
+      // true by construction, not by luck.)
       return;
     }
     for (let i = 0; i < vis.length; i++) {
@@ -245,12 +263,10 @@ const HINT_JS_MODULE: &str = r#"
       document.removeEventListener('focus', window.__iron_hint_focus_trap, true);
       window.__iron_hint_focus_trap = null;
     }
-    for (const h of _hints) {
-      h.div.remove();
-      // Clear any gamepad target outline (never set outside
-      // gamepad mode, so clearing unconditionally is safe).
-      h.el.style.outline = '';
-      h.el.style.outlineOffset = '';
+    for (const h of _hints) h.div.remove();
+    if (window.__iron_hint_seq_el) {
+      window.__iron_hint_seq_el.remove();
+      window.__iron_hint_seq_el = null;
     }
     _hints = [];
     _selection = -1;
@@ -267,93 +283,6 @@ const HINT_JS_MODULE: &str = r#"
 /// Backspace), so they are ignored instead.
 pub const HINT_CHARS: &str = "asdfjklghqwer";
 
-/// Selection state for gamepad hint mode (docs/gamepad-mode.md).
-///
-/// Rust owns the selection in gamepad mode — the page only renders
-/// what it is told (`__iron_hints_select_index`) and reports its
-/// visible hint count once, right after activation
-/// (`note_hint_count`). Keeping the index arithmetic here makes
-/// cycling order and wrap-around unit-testable with the rest of
-/// Iron's mode logic instead of only in injected JS.
-#[derive(Debug, Default)]
-pub struct HintNav {
-    count: usize,
-    selected: Option<usize>,
-}
-
-impl HintNav {
-    pub fn new() -> Self {
-        HintNav::default()
-    }
-
-    /// Forget count and selection (new activation, or mode exit).
-    pub fn reset(&mut self) {
-        self.count = 0;
-        self.selected = None;
-    }
-
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
-    }
-
-    /// Record the page's visible hint count. A selection the new
-    /// count invalidates (the page changed under an active
-    /// session) is clamped rather than left pointing past the end.
-    pub fn set_count(&mut self, count: usize) {
-        self.count = count;
-        if let Some(s) = self.selected {
-            if count == 0 {
-                self.selected = None;
-            } else if s >= count {
-                self.selected = Some(count - 1);
-            }
-        }
-    }
-
-    /// Select the first hint. Called at gamepad activation to
-    /// mirror the page-side auto-selection before the count has
-    /// been reported; the page's select_index no-ops when there is
-    /// nothing to select, so assuming index 0 exists is safe.
-    pub fn select_first(&mut self) -> Option<usize> {
-        self.selected = Some(0);
-        self.selected
-    }
-
-    /// Advance the selection, wrapping from the last hint to the
-    /// first. Returns the new index, or the current selection
-    /// unchanged when the count is not known yet (the caller then
-    /// falls back to the page-side stepping).
-    pub fn next(&mut self) -> Option<usize> {
-        if self.count == 0 {
-            return self.selected;
-        }
-        let idx = match self.selected {
-            Some(s) => (s + 1) % self.count,
-            None => 0,
-        };
-        self.selected = Some(idx);
-        Some(idx)
-    }
-
-    /// Retard the selection, wrapping from the first hint to the
-    /// last. Same unknown-count contract as `next`.
-    pub fn prev(&mut self) -> Option<usize> {
-        if self.count == 0 {
-            return self.selected;
-        }
-        let idx = match self.selected {
-            Some(s) => (s + self.count - 1) % self.count,
-            None => self.count - 1,
-        };
-        self.selected = Some(idx);
-        Some(idx)
-    }
-}
-
 pub struct HintManager {
     pub active: bool,
     typed: String,
@@ -362,7 +291,12 @@ pub struct HintManager {
     /// property of the page), and it changes both the JS
     /// presentation and which Rust paths keys take.
     gamepad: bool,
-    nav: HintNav,
+    /// Gamepad mode: the token sequence entered so far. `typed`
+    /// mirrors its concatenation — the JS filter and commit match
+    /// on that string exactly as they match keyboard mode's typed
+    /// letters, because token labels are prefix-free
+    /// concatenations (see gamepad::TOKENS).
+    seq: crate::gamepad::Sequence,
 }
 
 impl HintManager {
@@ -371,15 +305,15 @@ impl HintManager {
             active: false,
             typed: String::with_capacity(4),
             gamepad: false,
-            nav: HintNav::new(),
+            seq: crate::gamepad::Sequence::new(),
         }
     }
 
     /// Inject hints into the page and start capture. In gamepad
-    /// mode the page renders position-number badges with a strong
-    /// selection highlight and auto-selects the first hint; the
-    /// caller follows up with a visible-count query and
-    /// `note_hint_count` so Rust can drive the selection.
+    /// mode the page renders button-token labels ("RBa") instead
+    /// of keyboard letters; the token list is handed to the page
+    /// here, from gamepad::TOKENS, so the labels the page
+    /// generates are the labels Rust matches against.
     pub fn activate(&mut self, browser: &Browser, gamepad: bool) {
         if self.active {
             self.deactivate(browser);
@@ -387,24 +321,58 @@ impl HintManager {
         self.active = true;
         self.gamepad = gamepad;
         self.typed.clear();
-        self.nav.reset();
-        if gamepad {
-            // Mirror the page-side auto-selection of the first
-            // hint; corrected by note_hint_count if the page turns
-            // out to have none.
-            self.nav.select_first();
-        }
+        self.seq.clear();
         browser.execute_js(HINT_JS_MODULE);
+        if gamepad {
+            let tokens_js = crate::gamepad::TOKENS
+                .iter()
+                .map(|t| format!("'{}'", t))
+                .collect::<Vec<_>>()
+                .join(",");
+            browser.execute_js(&format!(
+                "window.__iron_hint_tokens = [{}]; window.__iron_hints_gamepad = true; __iron_hints_activate(); window.__iron_hints_typed = '';",
+                tokens_js
+            ));
+        } else {
+            browser.execute_js(
+                "window.__iron_hints_gamepad = false; __iron_hints_activate(); window.__iron_hints_typed = '';",
+            );
+        }
+    }
+
+    /// Gamepad mode: record one pressed button token and narrow
+    /// the hint set to labels starting with the entered sequence —
+    /// the exact analogue of `handle_key` for a typed letter,
+    /// including the filter's auto-follow when one hint remains.
+    pub fn handle_token(&mut self, token: &'static str, browser: &Browser) {
+        if !self.gamepad {
+            return;
+        }
+        self.seq.push(token);
+        self.typed = self.seq.prefix();
         browser.execute_js(&format!(
-            "window.__iron_hints_gamepad = {}; __iron_hints_activate(); window.__iron_hints_typed = '';",
-            if gamepad { "true" } else { "false" }
+            "window.__iron_hints_typed = '{}'; __iron_hints_filter('{}'); __iron_hints_seq('{}');",
+            self.typed,
+            self.typed,
+            self.seq.display()
         ));
     }
 
-    /// Record the visible hint count the page reported for a
-    /// gamepad activation (see `__iron_hints_visible_count`).
-    pub fn note_hint_count(&mut self, count: usize) {
-        self.nav.set_count(count);
+    /// Gamepad mode: unwind the last entered token and re-filter
+    /// (the analogue of `handle_backspace` for letters).
+    pub fn handle_token_backspace(&mut self, browser: &Browser) {
+        if !self.gamepad {
+            return;
+        }
+        if self.seq.pop().is_some() {
+            self.typed = self.seq.prefix();
+            browser.execute_js(&format!(
+                "window.__iron_hints_typed = '{}'; __iron_hints_filter('{}'); __iron_hints_seq('{}');",
+                self.typed,
+                self.typed,
+                self.seq.display()
+            ));
+        }
     }
 
     /// Append `c` to the typed prefix and filter visible hints.
@@ -416,10 +384,13 @@ impl HintManager {
     /// entirely rather than appended: they used to filter every hint
     /// out of existence and leave the mode stuck active.
     pub fn handle_key(&mut self, c: char, browser: &Browser) {
-        // Gamepad mode has no typed state at all: letters never
-        // build a filter prefix (see gamepad::HintKeyClass — the
-        // key handler swallows them before they get here, and this
-        // guard keeps that true for any other caller).
+        // Gamepad mode's prefix is built from button tokens via
+        // handle_token, never from letter keys: a letter keypress
+        // in a gamepad session is some other device talking, and
+        // letting it filter would mix two alphabets in one
+        // sequence. The key handler routes gamepad keys to
+        // handle_token before they get here; this guard keeps the
+        // invariant for any other caller.
         if self.gamepad {
             return;
         }
@@ -442,13 +413,14 @@ impl HintManager {
     pub fn note_js_finished(&mut self) {
         self.active = false;
         self.typed.clear();
-        self.nav.reset();
+        self.seq.clear();
     }
 
     /// Pop the last typed character and re-filter.
     pub fn handle_backspace(&mut self, browser: &Browser) {
-        // No typed prefix exists in gamepad mode, so there is
-        // nothing to pop.
+        // Gamepad mode pops whole tokens, not characters — see
+        // handle_token_backspace, which is what the key handler
+        // calls there.
         if self.gamepad {
             return;
         }
@@ -462,33 +434,24 @@ impl HintManager {
         }
     }
 
-    /// Move selection to the next visible hint. In gamepad mode
-    /// Rust owns the index (HintNav) and the page renders the
-    /// absolute selection; until the count lands (or if it never
-    /// does), fall back to the page-side stepping, which wraps
-    /// identically.
+    /// Move selection to the next visible hint (keyboard mode's
+    /// arrow-key selection; gamepad mode has no selection — its
+    /// keys are tokens, routed to handle_token by the key handler).
     pub fn select_next(&mut self, browser: &Browser) {
-        if self.gamepad && self.nav.count() > 0 {
-            if let Some(idx) = self.nav.next() {
-                browser.execute_js(&format!("__iron_hints_select_index({});", idx));
-                return;
-            }
-        }
         browser.execute_js("__iron_hints_select_next();");
     }
 
     /// Move selection to the previous visible hint.
     pub fn select_prev(&mut self, browser: &Browser) {
-        if self.gamepad && self.nav.count() > 0 {
-            if let Some(idx) = self.nav.prev() {
-                browser.execute_js(&format!("__iron_hints_select_index({});", idx));
-                return;
-            }
-        }
         browser.execute_js("__iron_hints_select_prev();");
     }
 
-    /// Commit the current selection (click it), or click the single visible hint.
+    /// Commit: follow the hint the entered sequence exactly
+    /// matches (or the selected / single remaining hint in
+    /// keyboard mode). Shared by both modes — in gamepad mode the
+    /// "typed" string is the token concatenation, and exact-match
+    /// against it is how a short label that prefixes longer ones
+    /// gets followed (Enter on a keyboard, R3 on the pad).
     pub fn commit(&mut self, browser: &Browser) {
         self.active = false;
         // Guarded: after a navigation the injected module is gone,
@@ -496,95 +459,14 @@ impl HintManager {
         // on every mode reset.
         browser.execute_js("if (window.__iron_hints_commit) window.__iron_hints_commit();");
         self.typed.clear();
-        self.nav.reset();
+        self.seq.clear();
     }
 
     /// Remove all hint overlays and exit hint mode.
     pub fn deactivate(&mut self, browser: &Browser) {
         self.active = false;
         self.typed.clear();
-        self.nav.reset();
+        self.seq.clear();
         browser.execute_js("if (window.__iron_hints_deactivate) window.__iron_hints_deactivate();");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hint_nav_next_cycles_in_order_and_wraps() {
-        let mut nav = HintNav::new();
-        nav.set_count(3);
-        assert_eq!(nav.next(), Some(0));
-        assert_eq!(nav.next(), Some(1));
-        assert_eq!(nav.next(), Some(2));
-        // Wrap: last -> first.
-        assert_eq!(nav.next(), Some(0));
-        assert_eq!(nav.selected(), Some(0));
-    }
-
-    #[test]
-    fn hint_nav_prev_wraps_from_first_to_last() {
-        let mut nav = HintNav::new();
-        nav.set_count(3);
-        nav.select_first();
-        assert_eq!(nav.prev(), Some(2));
-        assert_eq!(nav.prev(), Some(1));
-        assert_eq!(nav.prev(), Some(0));
-        assert_eq!(nav.prev(), Some(2));
-    }
-
-    #[test]
-    fn hint_nav_prev_from_no_selection_starts_at_last() {
-        let mut nav = HintNav::new();
-        nav.set_count(4);
-        assert_eq!(nav.prev(), Some(3));
-    }
-
-    #[test]
-    fn hint_nav_unknown_count_keeps_selection() {
-        // Before the page reports its count (or if it never does),
-        // stepping must not invent an index — the caller falls back
-        // to page-side stepping instead.
-        let mut nav = HintNav::new();
-        assert_eq!(nav.next(), None);
-        assert_eq!(nav.prev(), None);
-        nav.select_first();
-        assert_eq!(nav.next(), Some(0));
-    }
-
-    #[test]
-    fn hint_nav_set_count_clamps_selection() {
-        let mut nav = HintNav::new();
-        nav.set_count(5);
-        nav.select_first();
-        nav.next();
-        nav.next();
-        nav.next();
-        assert_eq!(nav.selected(), Some(3));
-        nav.set_count(2);
-        assert_eq!(nav.selected(), Some(1));
-        nav.set_count(0);
-        assert_eq!(nav.selected(), None);
-    }
-
-    #[test]
-    fn hint_nav_single_hint_stays_put() {
-        let mut nav = HintNav::new();
-        nav.set_count(1);
-        assert_eq!(nav.next(), Some(0));
-        assert_eq!(nav.next(), Some(0));
-        assert_eq!(nav.prev(), Some(0));
-    }
-
-    #[test]
-    fn hint_nav_reset_clears_count_and_selection() {
-        let mut nav = HintNav::new();
-        nav.set_count(3);
-        nav.next();
-        nav.reset();
-        assert_eq!(nav.count(), 0);
-        assert_eq!(nav.selected(), None);
     }
 }

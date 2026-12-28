@@ -343,7 +343,7 @@ pub fn show_settings_overlay(
     gamepad_title.set_halign(Align::Start);
     content.append(&gamepad_title);
 
-    let gamepad_desc = Label::new(Some("For the handheld: hints show position numbers and are followed by stepping with the arrow keys / D-pad and pressing Enter — no letter typing. Leave off on a desktop with a keyboard."));
+    let gamepad_desc = Label::new(Some("For the handheld: hints show gamepad button combinations (a, RB, UP…) instead of keyboard letters — press the buttons on the badge to follow that link, exactly like typing hint letters. Leave off on a desktop with a keyboard."));
     gamepad_desc.add_css_class("caption");
     gamepad_desc.set_halign(Align::Start);
     gamepad_desc.set_wrap(true);

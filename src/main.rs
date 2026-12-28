@@ -831,26 +831,43 @@ fn build_window(
         cfg_clone.borrow_mut().reload();
 
         if hints_active {
-            // Gamepad mode (docs/gamepad-mode.md): keys are
-            // classified into button semantics — step / commit /
-            // cancel — and everything else is swallowed. Letters
-            // in particular never reach the hint filter: there is
-            // no typed prefix to build. Checked per-press against
-            // live config (reloaded just above), so the settings
-            // toggle takes effect without a restart.
+            // Gamepad mode (docs/gamepad-mode.md): hint input is
+            // button tokens, translated from the key events the
+            // pad's Iron layer sends (gamepad::token_for_key) and
+            // prefix-matched exactly like keyboard mode's letters.
+            // Escape cancels and Backspace unwinds one token, as
+            // in keyboard mode; Enter commits an exact match, and
+            // so does Ctrl+Comma — the R3 button's key in the Iron
+            // layer, the in-layer commit for a short label that
+            // prefixes longer ones. Everything else is swallowed:
+            // a key that is not a token button must not disturb
+            // the sequence. Checked per-press against live config
+            // (reloaded just above), so the settings toggle takes
+            // effect without a restart.
             if cfg_clone.borrow().gamepad_mode_enabled() {
-                use crate::gamepad::HintKeyClass;
-                let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
-                let class = crate::gamepad::classify_hint_key(
-                    &Config::keyval_to_string(keyval),
-                    shift,
-                );
-                match class {
-                    HintKeyClass::Next => hints_clone.borrow_mut().select_next(&browser),
-                    HintKeyClass::Prev => hints_clone.borrow_mut().select_prev(&browser),
-                    HintKeyClass::Commit => hints_clone.borrow_mut().commit(&browser),
-                    HintKeyClass::Cancel => hints_clone.borrow_mut().deactivate(&browser),
-                    HintKeyClass::Swallow => {}
+                match keyval {
+                    gdk::Key::Escape => {
+                        hints_clone.borrow_mut().deactivate(&browser);
+                    }
+                    gdk::Key::BackSpace => {
+                        hints_clone.borrow_mut().handle_token_backspace(&browser);
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                        hints_clone.borrow_mut().commit(&browser);
+                    }
+                    _ => {
+                        let ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
+                        let alt = modifier.contains(gdk::ModifierType::ALT_MASK);
+                        let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                        let name = Config::keyval_to_string(keyval);
+                        if name == "comma" && ctrl && !alt && !shift {
+                            hints_clone.borrow_mut().commit(&browser);
+                        } else if let Some(token) =
+                            crate::gamepad::token_for_key(&name, ctrl, alt, shift)
+                        {
+                            hints_clone.borrow_mut().handle_token(token, &browser);
+                        }
+                    }
                 }
                 return glib::Propagation::Stop;
             }
@@ -970,28 +987,6 @@ fn build_window(
                 "hint" => {
                     let gamepad = cfg_clone.borrow().gamepad_mode_enabled();
                     hints_clone.borrow_mut().activate(&browser, gamepad);
-                    if gamepad {
-                        // Rust owns the gamepad selection index
-                        // (hints::HintNav) and needs the page's
-                        // visible hint count to step it. The result
-                        // lands asynchronously, within a frame or
-                        // two; until it does — or if it never does
-                        // (an engine without JS results) — stepping
-                        // falls back to the page-side functions,
-                        // which wrap identically.
-                        let hints_q = hints_clone.clone();
-                        browser.execute_js_with_result(
-                            "window.__iron_hints_visible_count ? window.__iron_hints_visible_count() : 0",
-                            move |res| {
-                                if let Ok(txt) = res {
-                                    let txt = txt.trim().trim_matches('"');
-                                    if let Ok(n) = txt.parse::<usize>() {
-                                        hints_q.borrow_mut().note_hint_count(n);
-                                    }
-                                }
-                            },
-                        );
-                    }
                     return glib::Propagation::Stop;
                 }
                 "insert" => {
