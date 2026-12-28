@@ -68,6 +68,15 @@ pub struct Config {
     /// PATH). Also how tests point Iron at a mock shim.
     #[serde(default)]
     pub onepassword_op_path: String,
+    /// Gamepad mode (see docs/gamepad-mode.md): hint selection by
+    /// navigation keys instead of typed letters, position-number
+    /// hint badges, strong selection highlight. Off by default —
+    /// Iron runs on the desktop too, where this must never
+    /// interfere with keyboard/mouse use. The
+    /// `IRON_GAMEPAD_MODE` env var overrides this field at runtime
+    /// (see `gamepad_mode_enabled`).
+    #[serde(default)]
+    pub gamepad_mode: bool,
 }
 
 fn default_true() -> bool {
@@ -241,6 +250,15 @@ impl Config {
         self.home_page == DEFAULT_HOME_PAGE
     }
 
+    /// Whether gamepad mode is in effect for this process: the
+    /// `IRON_GAMEPAD_MODE` env var, when it holds a recognised
+    /// value, wins over the config field (see
+    /// `crate::gamepad::resolve_gamepad_mode`).
+    pub fn gamepad_mode_enabled(&self) -> bool {
+        let env = std::env::var("IRON_GAMEPAD_MODE").ok();
+        crate::gamepad::resolve_gamepad_mode(self.gamepad_mode, env.as_deref())
+    }
+
     /// Whether Linkding bookmark sync is configured: both the
     /// instance URL and an API token are present.
     pub fn linkding_configured(&self) -> bool {
@@ -291,7 +309,7 @@ impl Config {
         None
     }
 
-    fn keyval_to_string(keyval: gtk4::gdk::Key) -> String {
+    pub(crate) fn keyval_to_string(keyval: gtk4::gdk::Key) -> String {
         match keyval {
             gtk4::gdk::Key::colon     => return "colon".to_string(),
             gtk4::gdk::Key::semicolon => return "semicolon".to_string(),
@@ -457,6 +475,7 @@ impl Default for Config {
             linkding_token: String::new(),
             onepassword_enabled: true,
             onepassword_op_path: String::new(),
+            gamepad_mode: false,
         }
     }
 }
@@ -861,6 +880,35 @@ action = "find"
             .get_binding_by_keyval(f_key, &gdk::ModifierType::CONTROL_MASK)
             .expect("ctrl f");
         assert_eq!(b.action, "find");
+    }
+
+    // --- Gamepad mode field ---
+
+    #[test]
+    fn config_gamepad_mode_defaults_off() {
+        // Desktop safety: a config that never mentions the field —
+        // including every config written before the field existed —
+        // must parse with the mode off.
+        let config = Config::default();
+        assert!(!config.gamepad_mode);
+        let loaded: Config = toml::from_str("home_page = \"https://example.com\"\n").unwrap();
+        assert!(!loaded.gamepad_mode);
+    }
+
+    #[test]
+    fn config_gamepad_mode_parsed_from_toml() {
+        let loaded: Config = toml::from_str("gamepad_mode = true\n").unwrap();
+        assert!(loaded.gamepad_mode);
+    }
+
+    #[test]
+    fn config_gamepad_mode_save_roundtrip() {
+        let mut config = Config::default();
+        config.gamepad_mode = true;
+        let serialized = toml::to_string(&config).unwrap();
+        assert!(serialized.contains("gamepad_mode = true"));
+        let loaded: Config = toml::from_str(&serialized).unwrap();
+        assert!(loaded.gamepad_mode);
     }
 
     // --- KeyBinding tests ---

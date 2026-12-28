@@ -337,6 +337,33 @@ pub fn show_settings_overlay(
     op_path_row.append(&save_op_btn);
     content.append(&op_path_row);
 
+    // Section: Gamepad Mode
+    let gamepad_title = Label::new(Some("Gamepad Mode"));
+    gamepad_title.add_css_class("title-2");
+    gamepad_title.set_halign(Align::Start);
+    content.append(&gamepad_title);
+
+    let gamepad_desc = Label::new(Some("For the handheld: hints show position numbers and are followed by stepping with the arrow keys / D-pad and pressing Enter — no letter typing. Leave off on a desktop with a keyboard."));
+    gamepad_desc.add_css_class("caption");
+    gamepad_desc.set_halign(Align::Start);
+    gamepad_desc.set_wrap(true);
+    gamepad_desc.set_xalign(0.0);
+    content.append(&gamepad_desc);
+
+    let gamepad_switch = gtk4::Switch::new();
+    gamepad_switch.set_active(config.borrow().gamepad_mode);
+    gamepad_switch.set_halign(Align::Start);
+    gamepad_switch.set_margin_top(8);
+
+    let config_gamepad = config.clone();
+    gamepad_switch.connect_active_notify(move |switch| {
+        let mut cfg = config_gamepad.borrow_mut();
+        cfg.gamepad_mode = switch.is_active();
+        let _ = cfg.save();
+    });
+
+    content.append(&gamepad_switch);
+
     // Section: Current keybindings
     let kb_title = Label::new(Some("Key Bindings"));
     kb_title.add_css_class("title-2");

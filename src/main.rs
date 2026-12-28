@@ -14,6 +14,7 @@ pub mod engine;
 pub mod engine_domains;
 pub mod find;
 pub mod fuzzy;
+pub mod gamepad;
 pub mod hints;
 pub mod history;
 pub mod host;
@@ -677,10 +678,29 @@ fn build_window(
     // for attention with the page itself.
     {
         let mode_indicator = mode_indicator.clone();
+        // The badge shows INSERT while typing (the state the user
+        // must be able to see to escape it) and GAMEPAD whenever
+        // gamepad mode is in effect for this installation — the
+        // mode changes what keys mean, so its presence is shown
+        // rather than left implicit. Gamepad state is read from
+        // config at window build; the key handler re-reads config
+        // live on every press, so a mid-session config change
+        // takes effect in behaviour immediately and in the badge
+        // from the next window.
+        let gamepad_badge = cfg.borrow().gamepad_mode_enabled();
+        if gamepad_badge {
+            mode_indicator.set_text("-- GAMEPAD --");
+            mode_indicator.set_visible(true);
+        }
         input_mode.on_change(move |active| {
-            mode_indicator.set_visible(active);
             if active {
                 mode_indicator.set_text("-- INSERT --");
+                mode_indicator.set_visible(true);
+            } else if gamepad_badge {
+                mode_indicator.set_text("-- GAMEPAD --");
+                mode_indicator.set_visible(true);
+            } else {
+                mode_indicator.set_visible(false);
             }
         });
     }
@@ -811,6 +831,29 @@ fn build_window(
         cfg_clone.borrow_mut().reload();
 
         if hints_active {
+            // Gamepad mode (docs/gamepad-mode.md): keys are
+            // classified into button semantics — step / commit /
+            // cancel — and everything else is swallowed. Letters
+            // in particular never reach the hint filter: there is
+            // no typed prefix to build. Checked per-press against
+            // live config (reloaded just above), so the settings
+            // toggle takes effect without a restart.
+            if cfg_clone.borrow().gamepad_mode_enabled() {
+                use crate::gamepad::HintKeyClass;
+                let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                let class = crate::gamepad::classify_hint_key(
+                    &Config::keyval_to_string(keyval),
+                    shift,
+                );
+                match class {
+                    HintKeyClass::Next => hints_clone.borrow_mut().select_next(&browser),
+                    HintKeyClass::Prev => hints_clone.borrow_mut().select_prev(&browser),
+                    HintKeyClass::Commit => hints_clone.borrow_mut().commit(&browser),
+                    HintKeyClass::Cancel => hints_clone.borrow_mut().deactivate(&browser),
+                    HintKeyClass::Swallow => {}
+                }
+                return glib::Propagation::Stop;
+            }
             match keyval {
                 gdk::Key::Escape => {
                     hints_clone.borrow_mut().deactivate(&browser);
@@ -925,7 +968,30 @@ fn build_window(
         if let Some(binding) = cfg_clone.borrow().get_binding_by_keyval(keyval, &modifier) {
             match binding.action.as_str() {
                 "hint" => {
-                    hints_clone.borrow_mut().activate(&browser);
+                    let gamepad = cfg_clone.borrow().gamepad_mode_enabled();
+                    hints_clone.borrow_mut().activate(&browser, gamepad);
+                    if gamepad {
+                        // Rust owns the gamepad selection index
+                        // (hints::HintNav) and needs the page's
+                        // visible hint count to step it. The result
+                        // lands asynchronously, within a frame or
+                        // two; until it does — or if it never does
+                        // (an engine without JS results) — stepping
+                        // falls back to the page-side functions,
+                        // which wrap identically.
+                        let hints_q = hints_clone.clone();
+                        browser.execute_js_with_result(
+                            "window.__iron_hints_visible_count ? window.__iron_hints_visible_count() : 0",
+                            move |res| {
+                                if let Ok(txt) = res {
+                                    let txt = txt.trim().trim_matches('"');
+                                    if let Ok(n) = txt.parse::<usize>() {
+                                        hints_q.borrow_mut().note_hint_count(n);
+                                    }
+                                }
+                            },
+                        );
+                    }
                     return glib::Propagation::Stop;
                 }
                 "insert" => {
