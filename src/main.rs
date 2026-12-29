@@ -22,6 +22,7 @@ pub mod input_mode;
 pub mod linkding;
 pub mod noctalia;
 pub mod open_resolve;
+pub mod overlay_nav;
 pub mod portal;
 pub mod recolor;
 pub mod search;
@@ -220,15 +221,31 @@ fn open_settings(
     overlay: &Overlay,
     cfg: Rc<RefCell<Config>>,
     browser: &crate::engine::Browser,
-    settings_overlay: &Rc<RefCell<Option<GtkBox>>>,
+    settings_overlay: &Rc<RefCell<Option<settings::SettingsOverlay>>>,
 ) {
     if let Some(existing) = settings_overlay.borrow().as_ref() {
-        existing.grab_focus();
+        existing.root.grab_focus();
         return;
     }
     let settings_box = settings::show_settings_overlay(overlay, cfg, browser.as_webkit());
-    *settings_overlay.borrow_mut() = Some(settings_box.clone());
-    settings_box.grab_focus();
+    // The settings overlay's own key handling (gamepad Back in
+    // row navigation) closes through this callback, which owns
+    // the bookkeeping only the caller has: dropping the tracked
+    // overlay and returning focus to the page.
+    let close: Rc<dyn Fn()> = {
+        let settings_overlay = settings_overlay.clone();
+        let browser = browser.clone();
+        Rc::new(move || {
+            if let Some(ov) = settings_overlay.borrow_mut().take() {
+                ov.root.unparent();
+            }
+            browser.grab_focus();
+        })
+    };
+    settings_box.nav.borrow_mut().set_close(close);
+    let root = settings_box.root.clone();
+    *settings_overlay.borrow_mut() = Some(settings_box);
+    root.grab_focus();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -369,7 +386,8 @@ fn load_iron_chrome_css(provider: &CssProvider, tm: &Rc<RefCell<ThemeManager>>) 
         ".iron-loading-bar {{ min-height: 3px; background-color: transparent; }}\n\
          .iron-loading-bar > trough {{ min-height: 3px; background-color: transparent; border: none; }}\n\
          .iron-loading-bar > trough > progress {{ background-color: {accent}; border-radius: 0; min-height: 3px; }}\n\
-         .iron-mode-indicator {{ background-color: alpha({accent}, 0.85); color: {on_accent}; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }}\n",
+         .iron-mode-indicator {{ background-color: alpha({accent}, 0.85); color: {on_accent}; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }}\n\
+         .gamepad-nav-highlight {{ background-color: alpha({accent}, 0.30); box-shadow: inset 4px 0 0 0 {accent}; font-weight: 700; }}\n",
         accent = palette.accent,
         on_accent = palette.on_accent,
     ));
@@ -552,9 +570,10 @@ fn build_window(
 
     let hints: Rc<RefCell<HintManager>> = Rc::new(RefCell::new(HintManager::new()));
     let cmd_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
-    let settings_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
+    let settings_overlay: Rc<RefCell<Option<settings::SettingsOverlay>>> = Rc::new(RefCell::new(None));
     let history_overlay: Rc<RefCell<Option<GtkBox>>> = Rc::new(RefCell::new(None));
     let find_overlay: Rc<RefCell<FindOverlay>> = Rc::new(RefCell::new(FindOverlay::new()));
+    find_overlay.borrow_mut().bind(find_overlay.clone());
     let input_mode = crate::input_mode::InputMode::new();
 
     {
@@ -793,16 +812,72 @@ fn build_window(
         // grab_focus() interacting correctly with the capture-phase
         // change below.
         if keyval == gdk::Key::Escape {
-            if let Some(box_widget) = settings_overlay_clone.borrow_mut().take() {
-                box_widget.unparent();
-                // Matches the command palette's own Escape handler
-                // below — without this, focus is left dangling after
-                // close, and every subsequent keybinding (Ctrl+i,
-                // hint, find, etc) silently does nothing until the
-                // user manually clicks back into the page, since they
-                // all require the webview to hold focus.
-                browser_ref.widget().grab_focus();
-                return glib::Propagation::Stop;
+            if settings_overlay_clone.borrow().is_some() {
+                // Gamepad mode: Escape is a ladder here too, not
+                // a slam. A dropdown popover owns the key (the
+                // focused widget sits inside it; GTK closes the
+                // popover itself), and the settings text
+                // sub-state eats it to return to row navigation.
+                // Both consultations run before the close; with
+                // gamepad mode off, neither applies and Escape
+                // closes exactly as before. The in-memory config
+                // is current for this read — the Gamepad Mode
+                // switch's own handler updates it in place.
+                if cfg_clone.borrow().gamepad_mode_enabled() {
+                    let focused = gtk4::prelude::RootExt::focus(&window_clone);
+                    let focused_in_popover = focused
+                        .as_ref()
+                        .map(|w| widget_in_popover(w))
+                        .unwrap_or(false);
+                    if focused_in_popover {
+                        return glib::Propagation::Proceed;
+                    }
+                    let nav_and_root = settings_overlay_clone
+                        .borrow()
+                        .as_ref()
+                        .map(|ov| (ov.nav.clone(), ov.root.clone()));
+                    if let Some((nav, root)) = nav_and_root {
+                        // The text sub-state, or — the
+                        // mixed-input case — an Entry inside the
+                        // settings overlay focused directly (a
+                        // touch tap into a field): Escape leaves
+                        // the field for row navigation instead of
+                        // closing the overlay.
+                        let root_widget: gtk4::Widget = root.upcast();
+                        let entry_focused = focused
+                            .as_ref()
+                            .map(|w| {
+                                let mut cur = Some(w.clone());
+                                let mut saw_entry = false;
+                                while let Some(x) = cur {
+                                    if x.downcast_ref::<gtk4::Entry>().is_some() {
+                                        saw_entry = true;
+                                    }
+                                    if x == root_widget {
+                                        return saw_entry;
+                                    }
+                                    cur = x.parent();
+                                }
+                                false
+                            })
+                            .unwrap_or(false);
+                        if nav.borrow().in_text() || entry_focused {
+                            nav.borrow_mut().exit_text();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+                if let Some(ov) = settings_overlay_clone.borrow_mut().take() {
+                    ov.root.unparent();
+                    // Matches the command palette's own Escape handler
+                    // below — without this, focus is left dangling after
+                    // close, and every subsequent keybinding (Ctrl+i,
+                    // hint, find, etc) silently does nothing until the
+                    // user manually clicks back into the page, since they
+                    // all require the webview to hold focus.
+                    browser_ref.widget().grab_focus();
+                    return glib::Propagation::Stop;
+                }
             }
             if let Some(box_widget) = history_overlay_clone.borrow_mut().take() {
                 box_widget.unparent();
@@ -1214,7 +1289,11 @@ fn build_window(
 
                     full_overlay.append(&columns);
 
-                    let esc_hint = Label::new(Some("↑/↓ navigate · Enter/Tab populate · Enter on populated command execute · Esc close"));
+                    let esc_hint = Label::new(Some(if cfg_clone.borrow().gamepad_mode_enabled() {
+                        "↑/↓ navigate · RT confirm · B back · Enter populate/execute · Esc back/close"
+                    } else {
+                        "↑/↓ navigate · Enter/Tab populate · Enter on populated command execute · Esc close"
+                    }));
                     esc_hint.add_css_class("caption");
                     esc_hint.add_css_class("command-help");
                     esc_hint.set_margin_bottom(12);
@@ -1459,7 +1538,7 @@ fn build_window(
                                     }
                                 }
                                 command::Command::Find(query) => {
-                                    find_overlay_cmd.borrow_mut().activate(&overlay_cmd, &wv_for_cmd);
+                                    find_overlay_cmd.borrow_mut().activate(&overlay_cmd, &wv_for_cmd, cfg_cmd.clone());
                                     if let Some(ent) = &find_overlay_cmd.borrow().entry {
                                         ent.set_text(&query);
                                         ent.set_position(-1);
@@ -1489,7 +1568,7 @@ fn build_window(
                                     }
                                 }
                                 command::Command::History => {
-                                    let hist_box = show_history_overlay(&overlay_cmd, history_mgr_cmd.clone());
+                                    let hist_box = show_history_overlay(&overlay_cmd, history_mgr_cmd.clone(), wv_for_cmd.clone(), cfg_cmd.clone(), history_overlay_cmd.clone());
                                     // Escape-to-close handled centrally at the
                                     // window level now (same pattern as
                                     // Settings above), not via a widget-local
@@ -1664,20 +1743,94 @@ fn build_window(
                     let key_cmd_list = cmd_list_widget.clone();
                     let key_hist_list = hist_list_widget.clone();
                     let key_entry = entry.clone();
+                    let key_cmd_scroll = left_scroll.clone();
+                    let key_hist_scroll = center_scroll.clone();
+                    let key_cfg = cfg_clone.clone();
 
                     let entry_key_ctl = EventControllerKey::new();
                     entry.add_controller(entry_key_ctl.clone());
                     let cmd_overlay_esc = cmd_overlay_clone.clone();
                     let wv_weak_esc = browser_ref.clone();
 
-                    entry_key_ctl.connect_key_pressed(move |_, k, _, _| {
+                    entry_key_ctl.connect_key_pressed(move |_, k, _, modifier| {
+                        // Gamepad mode is read live per press
+                        // (config reloaded first, the pattern the
+                        // window-level hints branch uses), so the
+                        // settings toggle takes effect without a
+                        // restart. Every gamepad-only behaviour
+                        // below is behind this flag; with it off,
+                        // the handler is exactly what it was.
+                        let gamepad = {
+                            key_cfg.borrow_mut().reload();
+                            key_cfg.borrow().gamepad_mode_enabled()
+                        };
                         match k {
                             gdk::Key::Escape => {
+                                if gamepad {
+                                    let step = overlay_nav::back_step(
+                                        &palette_back_context(&key_state, &key_entry),
+                                        true,
+                                    );
+                                    if step != overlay_nav::BackStep::Close {
+                                        palette_apply_back_step(step, &key_state, &key_entry, &key_cmd_list, &key_hist_list, gamepad);
+                                        return glib::Propagation::Stop;
+                                    }
+                                }
                                 if let Some(bar) = cmd_overlay_esc.borrow_mut().take() {
                                     bar.unparent();
                                 }
                                 wv_weak_esc.grab_focus();
                                 return glib::Propagation::Stop;
+                            }
+                            gdk::Key::slash if gamepad => {
+                                // The Iron layer's B button: an
+                                // unmodified slash. It climbs the
+                                // Back ladder — except in argument
+                                // territory with no navigation
+                                // engaged, where a slash is text
+                                // (a URL being typed) and the key
+                                // must fall through to the entry.
+                                let step = overlay_nav::back_step(
+                                    &palette_back_context(&key_state, &key_entry),
+                                    false,
+                                );
+                                match step {
+                                    overlay_nav::BackStep::TypeText => glib::Propagation::Proceed,
+                                    overlay_nav::BackStep::Close => {
+                                        if let Some(bar) = cmd_overlay_esc.borrow_mut().take() {
+                                            bar.unparent();
+                                        }
+                                        wv_weak_esc.grab_focus();
+                                        glib::Propagation::Stop
+                                    }
+                                    step => {
+                                        palette_apply_back_step(step, &key_state, &key_entry, &key_cmd_list, &key_hist_list, gamepad);
+                                        glib::Propagation::Stop
+                                    }
+                                }
+                            }
+                            _ if is_ctrl_i(k, modifier) => {
+                                // RT in the Iron layer. The
+                                // confirm ruling (overlay_nav::
+                                // route_ctrl_i): hints are never
+                                // active while the palette is open,
+                                // so with gamepad mode on this is
+                                // Confirm; with it off, the key
+                                // keeps its legacy meaning — the
+                                // entry's own handling, which is
+                                // to say nothing.
+                                match overlay_nav::route_ctrl_i(gamepad, false, true) {
+                                    overlay_nav::CtrlIRoute::OverlayConfirm => {
+                                        palette_apply_confirm(&key_state, &key_entry, &key_cmd_list, &key_hist_list);
+                                        // Consumed whether or not a
+                                        // selection was engaged: RT
+                                        // is a button, and with no
+                                        // selection there is simply
+                                        // nothing to confirm.
+                                        glib::Propagation::Stop
+                                    }
+                                    _ => glib::Propagation::Proceed,
+                                }
                             }
                             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
                                 let st = key_state.borrow();
@@ -1719,7 +1872,18 @@ fn build_window(
                                 drop(st);
                                 glib::Propagation::Proceed
                             }
-                            gdk::Key::Up => {
+                            gdk::Key::Up | gdk::Key::Home | gdk::Key::Page_Up => {
+                                // The pad's up inputs in the Iron
+                                // layer: the left stick sends Home,
+                                // the D-pad sends PageUp. With
+                                // gamepad mode off those keys keep
+                                // their entry meaning (line start,
+                                // page scroll) and fall through; the
+                                // arrow key navigates in every mode,
+                                // as it always has.
+                                if !gamepad && k != gdk::Key::Up {
+                                    return glib::Propagation::Proceed;
+                                }
                                 let mut st = key_state.borrow_mut();
                                 match st.active {
                                     OverlaySection::Command => {
@@ -1738,10 +1902,22 @@ fn build_window(
                                     }
                                 }
                                 drop(st);
-                                update_highlight(&key_state, &key_cmd_list, &key_hist_list);
+                                update_highlight(&key_state, &key_cmd_list, &key_hist_list, gamepad);
+                                {
+                                    let st = key_state.borrow();
+                                    match st.active {
+                                        OverlaySection::Command => scroll_list_row_into_view(&key_cmd_scroll, &key_cmd_list, st.selected_cmd),
+                                        OverlaySection::History => scroll_list_row_into_view(&key_hist_scroll, &key_hist_list, st.selected_hist),
+                                    }
+                                }
                                 return glib::Propagation::Stop;
                             }
-                            gdk::Key::Down => {
+                            gdk::Key::Down | gdk::Key::End | gdk::Key::Page_Down => {
+                                // The pad's down inputs: stick End,
+                                // D-pad PageDown (see the Up arm).
+                                if !gamepad && k != gdk::Key::Down {
+                                    return glib::Propagation::Proceed;
+                                }
                                 let mut st = key_state.borrow_mut();
                                 match st.active {
                                     OverlaySection::Command => {
@@ -1760,7 +1936,14 @@ fn build_window(
                                     }
                                 }
                                 drop(st);
-                                update_highlight(&key_state, &key_cmd_list, &key_hist_list);
+                                update_highlight(&key_state, &key_cmd_list, &key_hist_list, gamepad);
+                                {
+                                    let st = key_state.borrow();
+                                    match st.active {
+                                        OverlaySection::Command => scroll_list_row_into_view(&key_cmd_scroll, &key_cmd_list, st.selected_cmd),
+                                        OverlaySection::History => scroll_list_row_into_view(&key_hist_scroll, &key_hist_list, st.selected_hist),
+                                    }
+                                }
                                 return glib::Propagation::Stop;
                             }
                             gdk::Key::Tab => {
@@ -1837,7 +2020,7 @@ fn build_window(
                     return glib::Propagation::Stop;
                 }
                 "find" => {
-                    find_overlay_clone.borrow_mut().activate(&overlay_clone, &browser_ref);
+                    find_overlay_clone.borrow_mut().activate(&overlay_clone, &browser_ref, cfg_clone.clone());
                     return glib::Propagation::Stop;
                 }
                 "settings" => {
@@ -2050,30 +2233,252 @@ fn listbox_row_count(list: &ListBox) -> i32 {
     count
 }
 
-fn update_highlight(state: &Rc<RefCell<OverlayState>>, cmd_list: &ListBox, hist_list: &ListBox) {
+fn update_highlight(state: &Rc<RefCell<OverlayState>>, cmd_list: &ListBox, hist_list: &ListBox, gamepad: bool) {
     for i in 0..listbox_row_count(cmd_list) {
         if let Some(row) = cmd_list.row_at_index(i) {
             row.remove_css_class("command-selected");
+            row.remove_css_class("gamepad-nav-highlight");
         }
     }
     for i in 0..listbox_row_count(hist_list) {
         if let Some(row) = hist_list.row_at_index(i) {
             row.remove_css_class("command-selected");
+            row.remove_css_class("gamepad-nav-highlight");
         }
     }
     let st = state.borrow();
-    match st.active {
-        OverlaySection::Command => {
-            if let Some(row) = cmd_list.row_at_index(st.selected_cmd) {
-                row.add_css_class("command-selected");
-            }
-        }
-        OverlaySection::History => {
-            if let Some(row) = hist_list.row_at_index(st.selected_hist) {
-                row.add_css_class("command-selected");
-            }
+    let selected_row = match st.active {
+        OverlaySection::Command => cmd_list.row_at_index(st.selected_cmd),
+        OverlaySection::History => hist_list.row_at_index(st.selected_hist),
+    };
+    if let Some(row) = selected_row {
+        row.add_css_class("command-selected");
+        // Gamepad mode adds its own unmistakable marker on top of
+        // the standard selection (accent left bar + bold, from
+        // Iron's chrome CSS) — at handheld distance the plain
+        // selection tint alone is too easy to lose.
+        if gamepad {
+            row.add_css_class("gamepad-nav-highlight");
         }
     }
+}
+
+/// Whether `widget` is, or sits inside, a GtkPopover. Used to
+/// leave key events to a dropdown popover GTK is driving: while
+/// one is open, the focused widget lives inside it, and GTK's own
+/// handling (arrows, Enter, Escape-to-close) must run unimpeded.
+pub(crate) fn widget_in_popover(widget: &gtk4::Widget) -> bool {
+    let mut cur = Some(widget.clone());
+    while let Some(w) = cur {
+        if w.downcast_ref::<gtk4::Popover>().is_some() {
+            return true;
+        }
+        cur = w.parent();
+    }
+    false
+}
+
+/// Whether a key event is the Iron layer's RT button: Ctrl+I
+/// with exactly Ctrl held (the same exact-modifier rule config
+/// bindings use, masked down to the four nameable modifiers so
+/// lock-key state can't pollute the comparison).
+pub(crate) fn is_ctrl_i(key: gdk::Key, state: gdk::ModifierType) -> bool {
+    const RELEVANT: gdk::ModifierType = gdk::ModifierType::SHIFT_MASK
+        .union(gdk::ModifierType::CONTROL_MASK)
+        .union(gdk::ModifierType::ALT_MASK)
+        .union(gdk::ModifierType::META_MASK);
+    key == gdk::Key::i && (state & RELEVANT) == gdk::ModifierType::CONTROL_MASK
+}
+
+/// Scroll a list column just enough that row `idx` is visible.
+/// The highlight can otherwise walk off the bottom of a long
+/// list while the user keeps pressing Down.
+fn scroll_list_row_into_view(scroll: &ScrolledWindow, list: &ListBox, idx: i32) {
+    if idx < 0 {
+        return;
+    }
+    let Some(row) = list.row_at_index(idx) else { return };
+    if row.height() <= 0 {
+        return; // not laid out yet; the adjustment would be noise
+    }
+    let Some(pt) = row.compute_point(list, &gtk4::graphene::Point::new(0.0, 0.0)) else {
+        return;
+    };
+    let y = pt.y() as f64;
+    let h = row.height() as f64;
+    let adj = scroll.vadjustment();
+    let page = adj.page_size();
+    let cur = adj.value();
+    if y < cur {
+        adj.set_value(y);
+    } else if y + h > cur + page {
+        adj.set_value(y + h - page);
+    }
+}
+
+/// The palette state the gamepad Back ladder reads, computed
+/// from the live overlay state and entry contents.
+fn palette_back_context(state: &Rc<RefCell<OverlayState>>, entry: &Entry) -> overlay_nav::BackContext {
+    let st = state.borrow();
+    let text = entry.text().to_string();
+    let cursor = entry.position();
+    let in_argument = text
+        .find(' ')
+        .map_or(false, |pos| cursor as usize > pos);
+    let (column, navigated) = match st.active {
+        OverlaySection::Command => (
+            overlay_nav::Column::Command,
+            st.cmd_navigated && st.selected_cmd >= 0,
+        ),
+        OverlaySection::History => (
+            overlay_nav::Column::History,
+            st.hist_navigated && st.selected_hist >= 0,
+        ),
+    };
+    overlay_nav::BackContext {
+        column,
+        navigated,
+        has_filter: !text.is_empty(),
+        in_argument,
+    }
+}
+
+/// Apply one step of the gamepad Back ladder in the palette.
+/// `Close` is the caller's job (it owns the overlay handle);
+/// `TypeText` never reaches here (the caller lets the key
+/// through as text instead).
+fn palette_apply_back_step(
+    step: overlay_nav::BackStep,
+    state: &Rc<RefCell<OverlayState>>,
+    entry: &Entry,
+    cmd_list: &ListBox,
+    hist_list: &ListBox,
+    gamepad: bool,
+) {
+    match step {
+        overlay_nav::BackStep::ToCommandColumn => {
+            let text = entry.text().to_string();
+            let cmd_word = text.split(' ').next().unwrap_or("").to_string();
+            entry.set_text(&cmd_word);
+            entry.set_position(-1);
+            // set_text fired the changed handler, which rebuilt
+            // the command list around the bare word and reset the
+            // selection; restore the selection onto the command
+            // we came from.
+            let mut idx = -1;
+            for i in 0..listbox_row_count(cmd_list) {
+                if cmd_name_at_index(cmd_list, i).as_deref() == Some(cmd_word.as_str()) {
+                    idx = i;
+                    break;
+                }
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.active = OverlaySection::Command;
+                st.selected_cmd = idx;
+                st.cmd_navigated = idx >= 0;
+                st.selected_hist = -1;
+                st.hist_navigated = false;
+            }
+            update_highlight(state, cmd_list, hist_list, gamepad);
+        }
+        overlay_nav::BackStep::Deselect => {
+            {
+                let mut st = state.borrow_mut();
+                match st.active {
+                    OverlaySection::Command => {
+                        st.selected_cmd = -1;
+                        st.cmd_navigated = false;
+                    }
+                    OverlaySection::History => {
+                        st.selected_hist = -1;
+                        st.hist_navigated = false;
+                    }
+                }
+            }
+            update_highlight(state, cmd_list, hist_list, gamepad);
+        }
+        overlay_nav::BackStep::ClearFilter => {
+            // The changed handler rebuilds both lists in full and
+            // resets the navigation state.
+            entry.set_text("");
+            entry.set_position(0);
+        }
+        overlay_nav::BackStep::Close | overlay_nav::BackStep::TypeText => {}
+    }
+}
+
+/// Apply gamepad Confirm (RT) in the palette. Returns true when
+/// the press was consumed. Populate outcomes only rewrite the
+/// entry; Execute outcomes also emit the entry's activate signal
+/// so the command runs through the exact path a keyboard Enter
+/// takes (the activate handler's own navigation guard sees the
+/// flags already reset — set_text's changed handler cleared
+/// them, and we clear them again here in case the text was
+/// already identical and no changed signal fired).
+fn palette_apply_confirm(
+    state: &Rc<RefCell<OverlayState>>,
+    entry: &Entry,
+    cmd_list: &ListBox,
+    hist_list: &ListBox,
+) -> bool {
+    let (new_text, execute) = {
+        let st = state.borrow();
+        match st.active {
+            OverlaySection::Command => {
+                let navigated = st.cmd_navigated && st.selected_cmd >= 0;
+                let Some(name) = (if navigated {
+                    cmd_name_at_index(cmd_list, st.selected_cmd)
+                } else {
+                    None
+                }) else {
+                    return false;
+                };
+                match overlay_nav::confirm_outcome(
+                    overlay_nav::Column::Command,
+                    overlay_nav::command_kind(&name),
+                    navigated,
+                ) {
+                    overlay_nav::ConfirmOutcome::Populate => (format!("{} ", name), false),
+                    overlay_nav::ConfirmOutcome::Execute => (name, true),
+                    _ => return false,
+                }
+            }
+            OverlaySection::History => {
+                let navigated = st.hist_navigated && st.selected_hist >= 0;
+                match overlay_nav::confirm_outcome(
+                    overlay_nav::Column::History,
+                    overlay_nav::CommandKind::NoArg,
+                    navigated,
+                ) {
+                    overlay_nav::ConfirmOutcome::PopulateAndExecute => {
+                        let Some(url) = hist_url_at_index(hist_list, st.selected_hist) else {
+                            return false;
+                        };
+                        let text = entry.text().to_string();
+                        let new_text = if let Some(pos) = text.find(' ') {
+                            format!("{} {}", &text[..pos], url)
+                        } else {
+                            url
+                        };
+                        (new_text, true)
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    };
+    entry.set_text(&new_text);
+    entry.set_position(-1);
+    {
+        let mut st = state.borrow_mut();
+        st.cmd_navigated = false;
+        st.hist_navigated = false;
+    }
+    if execute {
+        let _ = entry.emit_by_name::<()>("activate", &[]);
+    }
+    true
 }
 
 fn cmd_name_at_index(list: &ListBox, idx: i32) -> Option<String> {
@@ -2105,7 +2510,13 @@ fn hist_url_at_index(list: &ListBox, idx: i32) -> Option<String> {
     Some(first_lbl.text().to_string())
 }
 
-fn show_history_overlay(overlay: &Overlay, history_mgr: Rc<RefCell<HistoryManager>>) -> GtkBox {
+fn show_history_overlay(
+    overlay: &Overlay,
+    history_mgr: Rc<RefCell<HistoryManager>>,
+    browser: crate::engine::Browser,
+    cfg: Rc<RefCell<Config>>,
+    history_overlay: Rc<RefCell<Option<GtkBox>>>,
+) -> GtkBox {
     let full = GtkBox::new(Orientation::Vertical, 0);
     full.add_css_class("command-overlay");
     full.set_halign(Align::Fill);
@@ -2125,7 +2536,9 @@ fn show_history_overlay(overlay: &Overlay, history_mgr: Rc<RefCell<HistoryManage
     list.set_selection_mode(SelectionMode::None);
 
     let items = history_mgr.borrow().all();
+    let mut urls: Vec<String> = Vec::with_capacity(items.len());
     for item in items {
+        urls.push(item.url.clone());
         let row = ListBoxRow::new();
         let v = GtkBox::new(Orientation::Vertical, 2);
         v.set_margin_top(4);
@@ -2150,7 +2563,90 @@ fn show_history_overlay(overlay: &Overlay, history_mgr: Rc<RefCell<HistoryManage
     scroll.set_child(Some(&list));
     full.append(&scroll);
 
-    let esc_hint = Label::new(Some("Press Escape to close"));
+    // Gamepad navigation (docs/gamepad-mode.md): the overlay was
+    // pure display — no selection at all. In gamepad mode it gets
+    // the shared ColumnNav model: Up/Down move the highlight,
+    // Confirm (Enter or RT) loads the highlighted URL and
+    // closes. Escape stays with the window-level handler, which
+    // closes the overlay in both modes. With gamepad mode off
+    // this controller passes every key through untouched.
+    let nav = Rc::new(RefCell::new(overlay_nav::ColumnNav::new(urls.len())));
+    let urls = Rc::new(urls);
+    let key_ctl = EventControllerKey::new();
+    key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    full.add_controller(key_ctl.clone());
+    let nav_list = list.clone();
+    let nav_scroll = scroll.clone();
+    let cfg_keys = cfg.clone();
+    key_ctl.connect_key_pressed(move |_, keyval, _, modifier| {
+        if !cfg_keys.borrow().gamepad_mode_enabled() {
+            return glib::Propagation::Proceed;
+        }
+        let apply_highlight = |sel: Option<usize>| {
+            for i in 0..listbox_row_count(&nav_list) {
+                if let Some(row) = nav_list.row_at_index(i) {
+                    row.remove_css_class("command-selected");
+                    row.remove_css_class("gamepad-nav-highlight");
+                }
+            }
+            if let Some(idx) = sel {
+                if let Some(row) = nav_list.row_at_index(idx as i32) {
+                    row.add_css_class("command-selected");
+                    row.add_css_class("gamepad-nav-highlight");
+                }
+                scroll_list_row_into_view(&nav_scroll, &nav_list, idx as i32);
+            }
+        };
+        match keyval {
+            // Arrows, plus the pad's vertical inputs in the Iron
+            // layer: left stick Home/End, D-pad PageUp/PageDown.
+            gdk::Key::Up | gdk::Key::Home | gdk::Key::Page_Up => {
+                let sel = nav.borrow_mut().move_up();
+                apply_highlight(sel);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Down | gdk::Key::End | gdk::Key::Page_Down => {
+                let sel = nav.borrow_mut().move_down();
+                apply_highlight(sel);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                if let Some(idx) = nav.borrow().selected() {
+                    if let Some(url) = urls.get(idx) {
+                        if let Some(box_widget) = history_overlay.borrow_mut().take() {
+                            box_widget.unparent();
+                        }
+                        browser.load_uri(url);
+                        browser.grab_focus();
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            _ if is_ctrl_i(keyval, modifier) => {
+                // RT. The gate at the top already established
+                // gamepad mode, and no hint session can be active
+                // over this overlay, so route_ctrl_i's ruling is
+                // OverlayConfirm — the same action as Enter.
+                if let Some(idx) = nav.borrow().selected() {
+                    if let Some(url) = urls.get(idx) {
+                        if let Some(box_widget) = history_overlay.borrow_mut().take() {
+                            box_widget.unparent();
+                        }
+                        browser.load_uri(url);
+                        browser.grab_focus();
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+
+    let esc_hint = Label::new(Some(if cfg.borrow().gamepad_mode_enabled() {
+        "↑/↓ navigate · RT/Enter open · Esc close"
+    } else {
+        "Press Escape to close"
+    }));
     esc_hint.add_css_class("caption");
     esc_hint.add_css_class("command-help");
     esc_hint.set_margin_bottom(12);

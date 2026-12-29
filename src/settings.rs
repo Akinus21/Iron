@@ -3,11 +3,221 @@ use std::rc::Rc;
 
 use gio::ListModel;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Entry, Label, ListBox, ListBoxRow, Orientation, ScrolledWindow};
+use gtk4::{Align, Box as GtkBox, Button, Entry, EventControllerKey, Label, ListBox, ListBoxRow, Orientation, ScrolledWindow, gdk, glib};
 
 use crate::config::{Config, KeyBinding};
+use crate::overlay_nav::{ColumnNav, StopKind};
 
 const PROTECTED_ACTIONS: [&str; 2] = ["hint", "command"];
+
+/// What `show_settings_overlay` hands back: the overlay widget
+/// itself, plus the gamepad navigation state the window-level
+/// key handler consults (for the Escape ladder) while the
+/// overlay is open.
+pub struct SettingsOverlay {
+    pub root: GtkBox,
+    pub nav: Rc<RefCell<SettingsNav>>,
+}
+
+/// One navigable control in the settings overlay — a "stop" on
+/// the gamepad navigation route through the settings column.
+struct Stop {
+    kind: StopKind,
+    widget: gtk4::Widget,
+}
+
+/// Collect the settings stops in document order by walking the
+/// content tree: the first Switch / DropDown / Entry / Button at
+/// each branch, in the order the sections were built. That
+/// order is the designed route (Window Sleep switch → Color
+/// Scheme dropdown → Home Page entry + Save → Search Engine
+/// dropdown → Linkding entries + Save → 1Password switch →
+/// op-path entry + Save → Gamepad Mode switch → keybinding
+/// Remove buttons → Add-Binding entries + Add). A stop's own
+/// internals are never stops (an Entry's text widget, a
+/// DropDown's arrow), so the walk stops descending at a match.
+fn collect_stops(content: &GtkBox) -> Vec<Stop> {
+    fn walk(widget: &gtk4::Widget, out: &mut Vec<Stop>) {
+        let kind = if widget.downcast_ref::<gtk4::Switch>().is_some() {
+            Some(StopKind::Switch)
+        } else if widget.downcast_ref::<gtk4::DropDown>().is_some() {
+            Some(StopKind::DropDown)
+        } else if widget.downcast_ref::<gtk4::Entry>().is_some() {
+            Some(StopKind::Entry)
+        } else if widget.downcast_ref::<gtk4::Button>().is_some() {
+            Some(StopKind::Button)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            out.push(Stop { kind, widget: widget.clone() });
+            return;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            walk(&c, out);
+            child = c.next_sibling();
+        }
+    }
+    let mut out = Vec::new();
+    let mut child = content.first_child();
+    while let Some(c) = child {
+        walk(&c, &mut out);
+        child = c.next_sibling();
+    }
+    out
+}
+
+/// Scroll the settings view just enough that `widget` (inside
+/// `content`) is visible — the settings analogue of the
+/// palette's scroll-into-view.
+fn scroll_widget_into_view(scroll: &ScrolledWindow, content: &GtkBox, widget: &gtk4::Widget) {
+    if widget.height() <= 0 {
+        return;
+    }
+    let Some(pt) = widget.compute_point(content, &gtk4::graphene::Point::new(0.0, 0.0)) else {
+        return;
+    };
+    let y = pt.y() as f64;
+    let h = widget.height() as f64;
+    let adj = scroll.vadjustment();
+    let page = adj.page_size();
+    let cur = adj.value();
+    if y < cur {
+        adj.set_value(y);
+    } else if y + h > cur + page {
+        adj.set_value(y + h - page);
+    }
+}
+
+/// Gamepad navigation state for the settings overlay: a stop
+/// list with a highlight, plus the text sub-state an Entry stop
+/// enters on Confirm. Motion alone never changes a value; only
+/// Confirm acts, and it acts the way a click would (see
+/// overlay_nav::stop_confirm). With gamepad mode off none of
+/// this is consulted and the overlay behaves exactly as before.
+pub struct SettingsNav {
+    nav: ColumnNav,
+    stops: Vec<Stop>,
+    in_text: bool,
+    highlighted: Option<gtk4::Widget>,
+    root: GtkBox,
+    scroll: ScrolledWindow,
+    content: GtkBox,
+    close: Option<Rc<dyn Fn()>>,
+}
+
+impl SettingsNav {
+    fn new(root: GtkBox, scroll: ScrolledWindow, content: GtkBox) -> Self {
+        SettingsNav {
+            nav: ColumnNav::new(0),
+            stops: Vec::new(),
+            in_text: false,
+            highlighted: None,
+            root,
+            scroll,
+            content,
+            close: None,
+        }
+    }
+
+    /// Whether an Entry stop's text sub-state is active (the
+    /// entry holds real focus and typing goes to it).
+    pub fn in_text(&self) -> bool {
+        self.in_text
+    }
+
+    /// The close callback, installed by the caller (it owns the
+    /// overlay bookkeeping). Gamepad Back in row navigation
+    /// closes through here.
+    pub fn set_close(&mut self, close: Rc<dyn Fn()>) {
+        self.close = Some(close);
+    }
+
+    /// Leave the text sub-state: focus returns to the overlay
+    /// root, so key routing is row navigation again. The entry
+    /// keeps the highlight — it is still the current stop.
+    pub fn exit_text(&mut self) {
+        self.in_text = false;
+        self.root.grab_focus();
+    }
+
+    fn request_close(&self) {
+        if let Some(close) = &self.close {
+            close();
+        }
+    }
+
+    /// Rebuild the stop list from the content tree (keybinding
+    /// rows were added or removed under us) and re-apply the
+    /// highlight to whatever stop now sits at the index.
+    fn refresh_stops(&mut self) {
+        self.stops = collect_stops(&self.content);
+        self.nav.set_len(self.stops.len());
+        self.apply_highlight();
+    }
+
+    fn move_selection(&mut self, down: bool) {
+        if down {
+            self.nav.move_down();
+        } else {
+            self.nav.move_up();
+        }
+        self.apply_highlight();
+    }
+
+    fn apply_highlight(&mut self) {
+        if let Some(old) = self.highlighted.take() {
+            old.remove_css_class("gamepad-nav-highlight");
+        }
+        if let Some(idx) = self.nav.selected() {
+            if let Some(stop) = self.stops.get(idx) {
+                stop.widget.add_css_class("gamepad-nav-highlight");
+                self.highlighted = Some(stop.widget.clone());
+                scroll_widget_into_view(&self.scroll, &self.content, &stop.widget);
+            }
+        }
+    }
+
+    /// The stop Confirm acts on, with its kind. The caller
+    /// performs the action AFTER dropping the nav borrow:
+    /// acting can re-enter this state (a Remove button's click
+    /// handler rebuilds the stop list).
+    fn confirm_target(&self) -> Option<(StopKind, gtk4::Widget)> {
+        let idx = self.nav.selected()?;
+        let stop = self.stops.get(idx)?;
+        Some((stop.kind, stop.widget.clone()))
+    }
+
+    fn enter_text(&mut self) {
+        self.in_text = true;
+    }
+}
+
+/// Whether keyboard focus currently sits inside an Entry within
+/// the settings overlay (the entry itself or its internal text
+/// widget) — the mixed-input case: a touch tap into a field
+/// should behave like the text sub-state for motion keys even
+/// though Confirm never entered it.
+fn focus_inside_entry(full: &GtkBox) -> bool {
+    let Some(focused) = full
+        .root()
+        .and_then(|root| gtk4::prelude::RootExt::focus(&root))
+    else {
+        return false;
+    };
+    let mut cur = Some(focused);
+    while let Some(w) = cur {
+        if w.downcast_ref::<gtk4::Entry>().is_some() {
+            return true;
+        }
+        if w == *full {
+            break;
+        }
+        cur = w.parent();
+    }
+    false
+}
 
 /// Build and attach a full-window settings overlay to the given `Overlay`.
 /// Returns a `GtkBox` representing the overlay widget so the caller can
@@ -23,7 +233,7 @@ pub fn show_settings_overlay(
     overlay: &gtk4::Overlay,
     config: Rc<RefCell<Config>>,
     browser: Option<&crate::webkit_browser::WebKitBrowserWrapper>,
-) -> GtkBox {
+) -> SettingsOverlay {
     let full = GtkBox::new(Orientation::Vertical, 0);
     full.add_css_class("command-overlay");
     full.add_css_class("background");
@@ -46,6 +256,17 @@ pub fn show_settings_overlay(
     content.set_margin_start(80);
     content.set_margin_end(80);
     content.set_margin_bottom(24);
+
+    // Gamepad navigation state (see SettingsNav). Created before
+    // the sections so the keybinding rows' Remove handlers —
+    // built by rebuild_binding_rows below — can refresh the stop
+    // list when they rebuild the rows. Stops are collected once
+    // the content is fully assembled, at the bottom of this fn.
+    let nav = Rc::new(RefCell::new(SettingsNav::new(
+        full.clone(),
+        scroll.clone(),
+        content.clone(),
+    )));
 
     // Section: Window Sleep Mode
     let sleep_title = Label::new(Some("Window Sleep Mode"));
@@ -374,7 +595,7 @@ pub fn show_settings_overlay(
     list.set_selection_mode(gtk4::SelectionMode::None);
     list.add_css_class("boxed-list");
     let config_list = config.clone();
-    rebuild_binding_rows(&list, &config_list.borrow().normal.bindings, config.clone(), overlay);
+    rebuild_binding_rows(&list, &config_list.borrow().normal.bindings, config.clone(), overlay, nav.clone());
     content.append(&list);
 
     // Add-new row
@@ -405,6 +626,7 @@ pub fn show_settings_overlay(
     let list_weak = list.downgrade();
     let config_weak = config.clone();
     let overlay_weak = overlay.downgrade();
+    let nav_add = nav.clone();
     add_btn.connect_clicked(move |_btn| {
         let key = key_entry.text().to_string().trim().to_lowercase();
         let mods: Vec<String> = mod_entry
@@ -435,7 +657,11 @@ pub fn show_settings_overlay(
                 &config_weak.borrow().normal.bindings,
                 config_weak.clone(),
                 &overlay_weak.upgrade().unwrap(),
+                nav_add.clone(),
             );
+            // The rows (and their Remove buttons) are new
+            // widgets; the nav stop list must be re-collected.
+            nav_add.borrow_mut().refresh_stops();
         }
 
         key_entry.set_text("");
@@ -460,8 +686,107 @@ pub fn show_settings_overlay(
     version_label.set_margin_bottom(12);
     full.append(&version_label);
 
+    // --- Gamepad navigation ---
+    // Collect the stop list now that the content is assembled,
+    // and wire the overlay's key handling. The controller is
+    // capture-phase on the overlay root so it sees keys ahead of
+    // the focused stop (the same pattern as the window handler).
+    // Escape is deliberately NOT handled here: the window-level
+    // handler owns it, consulting this nav state first (see
+    // build_window's Escape branch). With gamepad mode off, every
+    // key passes through and the overlay is exactly what it was.
+    nav.borrow_mut().refresh_stops();
+    let key_ctl = EventControllerKey::new();
+    key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    full.add_controller(key_ctl.clone());
+    let ctl_config = config.clone();
+    let ctl_nav = nav.clone();
+    let ctl_full = full.clone();
+    key_ctl.connect_key_pressed(move |_, keyval, _, modifier| {
+        if !ctl_config.borrow().gamepad_mode_enabled() {
+            return glib::Propagation::Proceed;
+        }
+        // A dropdown popover owns the keyboard while it is open:
+        // the focused widget sits inside it, and GTK's own
+        // handling (arrows, Enter, Escape-to-close, after which
+        // row navigation resumes) must run unimpeded.
+        let focused_in_popover = ctl_full
+            .root()
+            .and_then(|root| gtk4::prelude::RootExt::focus(&root))
+            .map(|w| crate::widget_in_popover(&w))
+            .unwrap_or(false);
+        if focused_in_popover {
+            return glib::Propagation::Proceed;
+        }
+        match keyval {
+            // The pad's vertical inputs in the Iron layer: arrow
+            // keys (a physical keyboard), the left stick (Home /
+            // End), and the D-pad (PageUp / PageDown). Motion
+            // only moves the highlight; it never changes a value.
+            gdk::Key::Up | gdk::Key::Down | gdk::Key::Home | gdk::Key::End
+            | gdk::Key::Page_Up | gdk::Key::Page_Down => {
+                // In the text sub-state (or a field focused by
+                // touch), the entry owns its cursor keys.
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    return glib::Propagation::Proceed;
+                }
+                let down = matches!(
+                    keyval,
+                    gdk::Key::Down | gdk::Key::End | gdk::Key::Page_Down
+                );
+                ctl_nav.borrow_mut().move_selection(down);
+                glib::Propagation::Stop
+            }
+            _ if crate::is_ctrl_i(keyval, modifier) => {
+                // RT: Confirm. In the text sub-state it is the
+                // exit back to row navigation.
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    ctl_nav.borrow_mut().exit_text();
+                    return glib::Propagation::Stop;
+                }
+                // Decide under the borrow, act after releasing
+                // it: acting can re-enter the nav state (a
+                // Remove click rebuilds the stop list).
+                let target = ctl_nav.borrow().confirm_target();
+                if let Some((kind, widget)) = target {
+                    match crate::overlay_nav::stop_confirm(kind) {
+                        crate::overlay_nav::StopConfirm::FlipSwitch => {
+                            if let Some(sw) = widget.downcast_ref::<gtk4::Switch>() {
+                                sw.set_active(!sw.is_active());
+                            }
+                        }
+                        crate::overlay_nav::StopConfirm::OpenPopover
+                        | crate::overlay_nav::StopConfirm::ActivateButton => {
+                            widget.activate();
+                        }
+                        crate::overlay_nav::StopConfirm::EnterText => {
+                            widget.grab_focus();
+                            ctl_nav.borrow_mut().enter_text();
+                        }
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            gdk::Key::slash => {
+                // B in the Iron layer. Inside a text field a
+                // slash is text (URLs need them) and falls
+                // through; in row navigation it is Back, which
+                // for this single-column overlay means close —
+                // through the caller's callback, which owns the
+                // overlay bookkeeping.
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    glib::Propagation::Proceed
+                } else {
+                    ctl_nav.borrow().request_close();
+                    glib::Propagation::Stop
+                }
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+
     overlay.add_overlay(&full);
-    full
+    SettingsOverlay { root: full, nav }
 }
 
 fn rebuild_binding_rows(
@@ -469,6 +794,7 @@ fn rebuild_binding_rows(
     bindings: &[KeyBinding],
     config: Rc<RefCell<Config>>,
     overlay: &gtk4::Overlay,
+    nav: Rc<RefCell<SettingsNav>>,
 ) {
     while let Some(row) = list.first_child() {
         list.remove(&row);
@@ -504,6 +830,7 @@ fn rebuild_binding_rows(
             let config_c = config.clone();
             let list_weak = list.downgrade();
             let overlay_ref = overlay.clone();
+            let nav_c = nav.clone();
             del_btn.connect_clicked(move |_btn| {
                 {
                     let mut cfg = config_c.borrow_mut();
@@ -518,7 +845,11 @@ fn rebuild_binding_rows(
                         &config_c.borrow().normal.bindings,
                         config_c.clone(),
                         &overlay_ref,
+                        nav_c.clone(),
                     );
+                    // The rows (and their Remove buttons) are
+                    // new widgets; re-collect the nav stops.
+                    nav_c.borrow_mut().refresh_stops();
                 }
             });
             hbox.append(&del_btn);

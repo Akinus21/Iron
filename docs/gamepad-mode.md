@@ -1,6 +1,8 @@
 # Iron Gamepad Mode — design
 
-Status: v1 implemented (this document ships with the code).
+Status: v1 implemented (this document ships with the code);
+gamepad overlay navigation added 2026-12-29 (see "Iron's own
+surfaces").
 Requested by Gabriel, 2026-12-28. Motivating failure: the Niello
 Handheld shortcut mapping let the pad *invoke* hints, but hints still
 rendered as keyboard letters and demanded letter keypresses to
@@ -56,14 +58,17 @@ input device there, not a guest. The mode indicator badge shows
 `-- GAMEPAD --` (bottom-right, same widget as `-- INSERT --`;
 insert mode takes precedence while active).
 
-What the switch changes is deliberately narrow: hint labels and
-hint input. Everything else — bindings, insert mode, find, the
-command palette — behaves identically, so a physical keyboard
-plugged into the handheld still works exactly as on the desktop
-(with one exception: while gamepad hints are up, letter keys are
-swallowed rather than treated as hint input, because the session's
-alphabet is buttons; Escape/Backspace/Enter keep their keyboard
-hint meanings).
+What the switch changes: hint labels and hint input, and —
+since the overlay work that followed v1 — how Iron's own
+overlays (command palette, settings, history, find bar) answer
+the pad's navigation keys; see "Iron's own surfaces" below.
+Everything else — bindings, insert mode, page behaviour —
+behaves identically, so a physical keyboard plugged into the
+handheld still works exactly as on the desktop (with one
+exception: while gamepad hints are up, letter keys are
+swallowed rather than treated as hint input, because the
+session's alphabet is buttons; Escape/Backspace/Enter keep
+their keyboard hint meanings).
 
 ## The button alphabet
 
@@ -180,31 +185,155 @@ matchable until it is on screen again. The reposition refresh
 never follows anything by itself: only a keypress-driven filter
 or a commit can click.
 
+## The Ctrl+I ruling
+
+Ctrl+I is three different inputs wearing one key event: the
+keyboard's insert-mode key, the pad's RT button in the Iron
+layer, and — while an Iron overlay is open — a Confirm button.
+One function decides which, in this order
+(`overlay_nav::route_ctrl_i`, unit-tested):
+
+| Context | Ctrl+I means |
+|---------|--------------|
+| gamepad mode off | its ordinary meaning, always |
+| a hint session is active | the `RT` hint token |
+| an Iron overlay is open (palette, settings, history) | that overlay's Confirm |
+| anywhere else | its ordinary meaning (insert mode) |
+
+The ordering is the safety argument: the overlay check sits
+ahead of ordinary binding dispatch, mirroring where the hints
+branch already sits, and it is safe because an overlay holds
+keyboard focus while it is open — the webview (and therefore
+insert mode and hint sessions) is never the target then, so no
+input is stolen from anything that was using it.
+
 ## Focus model
 
 Hints *are* Iron's focus model for page content, in both modes.
 Outside hint mode nothing changes: navigation keys keep their
 existing meanings, Tab falls through to the page, insert mode is
-still Ctrl+I / a trusted click, and text entry on the handheld is
-the on-screen keyboard's job (wvkbd, View button), not Iron's.
+still Ctrl+I / a trusted click (subject to the ruling above),
+and text entry on the handheld is the on-screen keyboard's job
+(wvkbd, View button), not Iron's.
 
 ## Iron's own surfaces
 
-- **Command palette** (`:` / Shift+Colon): a GTK overlay whose
-  entry holds focus; the window key controller steps aside for
-  Iron's own widgets by design. Arrow keys and Enter already work
-  there through GTK. Typing a command on the handheld is OSK work.
-  No gamepad-specific changes in v1.
-- **Settings overlay**: GTK widgets, Tab/arrow navigation via GTK,
-  Escape closes (window-level handler). The Gamepad Mode switch
-  itself lives here. No gamepad-specific changes in v1 beyond
-  that.
-- **Find**: the find entry holds focus while open, so queries are
-  typed (OSK on the handheld) and Enter advances through matches
-  via the entry's activate signal. The window-level n/p shortcuts
-  only apply while the webview holds focus — pre-existing
-  behaviour, unchanged by gamepad mode, recorded here so it isn't
-  mistaken for a gamepad-mode gap later.
+v1 left these to the OSK and pointer. Gabriel's ruling
+(2026-12-29) is that everything must be completely
+gamepad-friendly on the handheld, so the overlays now have
+first-class pad navigation. Everything in this section is
+gated on gamepad mode; with it off, every surface behaves
+exactly as it did before.
+
+The pad's inputs in the Iron layer, for reference: the **left
+stick** sends Home/End (up/down) and Ctrl+Tab /
+Ctrl+Shift+Tab (left/right); the **D-pad** sends PageUp /
+PageDown; **RT** sends Ctrl+I; **B** sends an unmodified `/`.
+Overlay navigation therefore listens for the arrow keys (a
+physical keyboard) *and* Home/End *and* PageUp/PageDown as
+"move the highlight", and the stick's horizontal pair is left
+alone — the overlay columns are vertical lists, and column
+changes happen through Confirm, below.
+
+Shared rules, implemented once in `src/overlay_nav.rs`:
+
+- **Highlight.** One highlighted row/stop at a time, shown
+  with the `.gamepad-nav-highlight` style (accent-tinted
+  background, thick accent left bar, bold — the hint-badge
+  technique) from Iron's own chrome CSS. In the palette it is
+  applied in addition to the existing `command-selected`
+  class. Moving the highlight scrolls it into view; before
+  this, a selection could walk off-screen in long lists.
+- **Motion never changes a value.** Stick/D-pad/arrows only
+  move the highlight (wraparound in both directions). Only
+  Confirm acts.
+- **Confirm is the click.** On a switch it flips it (the
+  existing change handler saves the config); on a dropdown it
+  opens the popover; on a button it activates it; on a text
+  entry it enters the text sub-state below.
+
+### Command palette
+
+The palette's three columns — Commands, History (the middle
+column: history∪bookmark candidates for the `open` family),
+Keybindings — already had Up/Down selection per column. In
+gamepad mode:
+
+- **RT Confirm is state-aware.** On a URL-family command
+  (`open`, `open-bookmark`, …) it populates `name ` and the
+  highlight advances into the History column, exactly as
+  Enter's populate does. On a command that takes a text
+  argument (`find`, `search`, …) it populates `name ` and
+  leaves the entry focused for OSK typing. On a no-argument
+  command (`reload`, `settings`, …) it executes immediately.
+  On a History item it populates **and executes in the same
+  press** — the intended flow is command → RT → item → RT →
+  done, no third press. Enter keeps its legacy
+  populate-then-execute semantics in both modes. The
+  palette's footer hint names the pad keys in gamepad mode
+  ("RT confirm · B back").
+- **Back is a ladder**, one step per press, shared by Esc and
+  B: History column → back to the Commands column (entry back
+  to the bare command word, command selection restored);
+  Commands column with a selection → deselect; filter text
+  present → clear it; otherwise → close. One documented
+  trade-off: B is the unmodified `/` key, and a slash typed
+  while the cursor sits in argument territory with no
+  navigation engaged is treated as text, not Back — URLs
+  contain slashes, and that is where they get typed. In
+  command territory (or with a selection engaged) `/` is
+  Back. Esc is never text, so Esc always steps the ladder.
+
+### Settings
+
+The settings overlay is one scrolling column. Gamepad
+navigation walks an ordered stop list collected from the
+built rows — Window Sleep switch → Color Scheme dropdown →
+Home Page entry + Save → Search Engine dropdown → Linkding
+URL entry → Linkding token entry + Save → 1Password switch →
+op-path entry + Save → Gamepad Mode switch → each keybinding
+row's Remove button → the Add-Binding entries + Add button.
+The list is re-collected whenever keybinding rows are
+rebuilt, so Remove/Add stay navigable.
+
+- Stick/D-pad/arrows move the highlight; RT Confirm acts per
+  the shared rules. On a dropdown, the popover that opens is
+  GTK's own: its arrow/Enter/Escape handling is native, and
+  Escape there closes the popover and returns to row
+  navigation.
+- **Text sub-state.** Confirm on an entry gives it real GTK
+  focus, so the OSK types into it normally. Confirm again, or
+  Back, leaves the sub-state (focus returns to the overlay;
+  the entry keeps the highlight). The window handler consults
+  this state before its Settings-Escape branch may close the
+  overlay, and inside the sub-state a slash is text, never
+  Back.
+
+### Find bar
+
+The find entry now carries its own key controller. Escape
+closes find from the entry in all modes (previously the
+window-level find shortcuts sat behind the webview focus
+gate, so Escape was dead while typing in find). In gamepad
+mode, stick-up/D-pad-up/Up is previous match, stick-down/
+D-pad-down/Down is next match, and RT is next match. Slash is
+**not** repurposed here — it is a legitimate find character.
+The window-level n/p shortcuts still only apply while the
+webview holds focus — pre-existing behaviour, unchanged.
+
+### History overlay
+
+Previously pure display. It now has the same highlight
+model: stick/D-pad/arrows move, RT or Enter loads the
+highlighted URL and closes, Escape closes.
+
+### Deliberately excluded
+
+- The **1Password picker** (autofill) has no gamepad
+  navigation. It is a security-sensitive, explicit-action
+  surface; it stays pointer/OSK-driven by design.
+- **Downloads** has no overlay at all (results print to
+  stderr), so there is nothing to navigate.
 
 ## Explicitly out of scope for v1
 

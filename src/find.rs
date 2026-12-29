@@ -1,5 +1,9 @@
-use gtk4::{Align, Box as GtkBox, Button, Entry, Label, Orientation};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4::{Align, Box as GtkBox, Button, Entry, EventControllerKey, Label, Orientation, gdk};
 use gtk4::prelude::{WidgetExt, EditableExt, EntryExt, BoxExt, ButtonExt, ListModelExt};
+use crate::config::Config;
 use crate::engine::Browser;
 
 const MAX_MATCH_COUNT: u32 = 1000;
@@ -10,6 +14,12 @@ pub struct FindOverlay {
     container: Option<GtkBox>,
     match_label: Option<Label>,
     current_search: Option<String>,
+    /// A handle to the owning `Rc<RefCell<FindOverlay>>`, so the
+    /// entry's key controller can deactivate the overlay properly
+    /// (the controller outlives the `activate` call that created
+    /// it, and `deactivate` needs `&mut self`). Set once by
+    /// `bind` right after construction.
+    self_ref: Option<Rc<RefCell<FindOverlay>>>,
 }
 
 impl FindOverlay {
@@ -20,13 +30,21 @@ impl FindOverlay {
             container: None,
             match_label: None,
             current_search: None,
+            self_ref: None,
         }
+    }
+
+    /// Record the owning handle (see `self_ref`). Called once by
+    /// the window that creates the overlay.
+    pub fn bind(&mut self, self_ref: Rc<RefCell<FindOverlay>>) {
+        self.self_ref = Some(self_ref);
     }
 
     pub fn activate(
         &mut self,
         overlay: &gtk4::Overlay,
         browser: &Browser,
+        config: Rc<RefCell<Config>>,
     ) {
         if self.active {
             if let Some(entry) = &self.entry {
@@ -82,6 +100,54 @@ impl FindOverlay {
         let browser_enter = browser.clone();
         entry.connect_activate(move |_| {
             browser_enter.search_next();
+        });
+
+        // Entry-local key handling. The window-level find
+        // shortcuts sit behind the webview focus gate, so while
+        // this entry holds focus they never fire — Escape-to-close
+        // was effectively dead while typing in find (pre-existing,
+        // all modes). This controller owns the keys the entry
+        // itself doesn't need:
+        //   Escape → close (all modes, mirroring the close
+        //     button: stop the search and deactivate properly).
+        //   Gamepad mode only: Up → previous match, Down → next
+        //     match, Ctrl+I (RT) → next match. Slash is NOT
+        //     repurposed here — it is a legitimate find character.
+        let entry_ctl = EventControllerKey::new();
+        entry.add_controller(entry_ctl.clone());
+        let browser_keys = browser.clone();
+        let overlay_keys = overlay.clone();
+        let self_keys = self.self_ref.clone();
+        entry_ctl.connect_key_pressed(move |_, keyval, _, modifier| {
+            let gamepad = config.borrow().gamepad_mode_enabled();
+            match keyval {
+                gdk::Key::Escape => {
+                    browser_keys.stop_finding();
+                    if let Some(rc) = &self_keys {
+                        rc.borrow_mut().deactivate(&overlay_keys);
+                    }
+                    glib::Propagation::Stop
+                }
+                // The pad's vertical inputs in the Iron layer:
+                // stick Home/End and D-pad PageUp/PageDown ride
+                // along with the arrow keys.
+                gdk::Key::Up | gdk::Key::Home | gdk::Key::Page_Up if gamepad => {
+                    browser_keys.find("", false, false); // previous
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Down | gdk::Key::End | gdk::Key::Page_Down if gamepad => {
+                    browser_keys.find("", true, false); // next
+                    glib::Propagation::Stop
+                }
+                _ if crate::is_ctrl_i(keyval, modifier)
+                    && crate::overlay_nav::route_ctrl_i(gamepad, false, true)
+                        == crate::overlay_nav::CtrlIRoute::OverlayConfirm =>
+                {
+                    browser_keys.find("", true, false); // next
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
         });
 
         let browser_next = browser.clone();
