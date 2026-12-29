@@ -15,6 +15,16 @@ use crate::engine::Browser;
 ///   one — the December 2026 "hints click the wrong places"
 ///   failure on the handheld, reproduced on-device before this
 ///   tracking existed.
+/// - ancestor clipping: an element's visible region is its rect
+///   intersected with the viewport AND with every clipping
+///   ancestor (a scrollable sidebar, chat pane, comment thread).
+///   An element clipped out of view inside such a container is
+///   not visible at all, however "on-screen" its raw rect looks:
+///   before this, its badge rendered at the raw rect on top of
+///   unrelated content and stayed followable, so the badge seen
+///   on one link followed another, invisible one — the December
+///   29 recurrence of the same failure, reproduced on-device in
+///   both label modes.
 const HINT_JS_MODULE: &str = r#"
 (function() {
   const CHARS = "asdfjklghqwer";
@@ -40,6 +50,44 @@ const HINT_JS_MODULE: &str = r#"
       }
     }
     return out;
+  }
+
+  // The part of `el` a user can actually see: its rect clipped
+  // to the viewport and to every ancestor that clips its
+  // overflow (overflow hidden/scroll/auto/clip — sidebars, chat
+  // panes, comment threads, any scrollable sub-container).
+  // getBoundingClientRect alone reports where the element WOULD
+  // be if its containers didn't clip it; a link scrolled out of
+  // its container's view still has a perfectly "on-screen" rect,
+  // and a badge placed there lands on unrelated content while
+  // the follow still clicks the invisible element. Returns null
+  // when nothing of the element is visible — such an element
+  // gets no badge and is not matchable. A partially clipped
+  // element stays hintable, badged at its visible corner.
+  function __iron_visible_rect(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return null;
+    let left = Math.max(r.left, 0);
+    let top = Math.max(r.top, 0);
+    let right = Math.min(r.right, window.innerWidth);
+    let bottom = Math.min(r.bottom, window.innerHeight);
+    let p = el.parentElement;
+    while (p && p !== document.documentElement) {
+      const cs = getComputedStyle(p);
+      const ox = cs.overflowX, oy = cs.overflowY;
+      if (ox === 'hidden' || ox === 'scroll' || ox === 'auto' || ox === 'clip'
+          || oy === 'hidden' || oy === 'scroll' || oy === 'auto' || oy === 'clip') {
+        const pr = p.getBoundingClientRect();
+        if (pr.left > left) left = pr.left;
+        if (pr.top > top) top = pr.top;
+        if (pr.right < right) right = pr.right;
+        if (pr.bottom < bottom) bottom = pr.bottom;
+        if (right <= left || bottom <= top) return null;
+      }
+      p = p.parentElement;
+    }
+    if (right <= left || bottom <= top) return null;
+    return { left: left, top: top };
   }
 
   // Gamepad mode: labels are button-token sequences from
@@ -94,9 +142,11 @@ const HINT_JS_MODULE: &str = r#"
     for (const el of els) {
       if (i >= lbls.length) break;
       if (el.offsetParent === null) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      if (rect.top < 0 || rect.left < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) continue;
+      // Only elements with a visible region get a badge — the
+      // visible rect already excludes off-viewport, collapsed,
+      // and ancestor-clipped elements (see __iron_visible_rect).
+      const rect = __iron_visible_rect(el);
+      if (!rect) continue;
       const label = lbls[i++];
       const div = document.createElement('div');
       div.className = '__iron_hint';
@@ -135,7 +185,7 @@ const HINT_JS_MODULE: &str = r#"
       _hints.push({ el: el, label: label, div: div, visible: true, onscreen: true });
       document.body.appendChild(div);
     }
-    // Badges are positioned from getBoundingClientRect at
+    // Badges are positioned from each element's visible rect at
     // activation time, but a real page is not finished moving
     // when hints come up: images and fonts land late, lazy
     // content pushes rows down, and scrolling moves everything.
@@ -213,15 +263,16 @@ const HINT_JS_MODULE: &str = r#"
   }
 
   // Re-derive every badge's position from its element's CURRENT
-  // rect, and refresh which hints are matchable. A hint is
-  // matchable only while its element is actually on screen: an
-  // element that scrolled out of the viewport, collapsed, or
-  // left the DOM must not be followable, because the user cannot
-  // see its badge where the element now is. The refresh runs
-  // through the filter WITHOUT its follow side effect — a page
-  // settling may reduce the on-screen matches to one, and that
-  // must never click anything by itself; only a keypress (the
-  // filter proper, or commit) may follow a hint.
+  // visible rect, and refresh which hints are matchable. A hint
+  // is matchable only while some of its element can actually be
+  // seen: an element that scrolled out of the viewport, scrolled
+  // out of a clipping container's view, collapsed, or left the
+  // DOM must not be followable, because the user cannot see its
+  // badge where the element now is. The refresh runs through
+  // the filter WITHOUT its follow side effect — a page settling
+  // may reduce the on-screen matches to one, and that must never
+  // click anything by itself; only a keypress (the filter
+  // proper, or commit) may follow a hint.
   window.__iron_hints_reposition = function() {
     if (_hints.length === 0) return;
     for (const h of _hints) {
@@ -230,18 +281,15 @@ const HINT_JS_MODULE: &str = r#"
         h.div.style.display = 'none';
         continue;
       }
-      const rect = h.el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) {
+      const rect = __iron_visible_rect(h.el);
+      if (!rect) {
         h.onscreen = false;
         h.div.style.display = 'none';
         continue;
       }
-      h.onscreen = rect.bottom > 0 && rect.right > 0
-        && rect.top < window.innerHeight && rect.left < window.innerWidth;
-      if (h.onscreen) {
-        h.div.style.left = Math.max(0, rect.left) + 'px';
-        h.div.style.top = Math.max(0, rect.top) + 'px';
-      }
+      h.onscreen = true;
+      h.div.style.left = rect.left + 'px';
+      h.div.style.top = rect.top + 'px';
     }
     __iron_hints_apply(window.__iron_hints_typed, false);
   };
@@ -588,6 +636,31 @@ mod tests {
         assert!(HINT_JS_MODULE.contains("removeEventListener('scroll', __iron_hints_on_move, true)"));
         assert!(HINT_JS_MODULE.contains("removeEventListener('resize', __iron_hints_on_move)"));
         assert!(HINT_JS_MODULE.contains("clearInterval(window.__iron_hint_track_timer)"));
+    }
+
+    #[test]
+    fn hint_visibility_accounts_for_ancestor_clipping() {
+        // Visibility is decided by the visible-rect helper: the
+        // element's rect intersected with the viewport and with
+        // every clipping ancestor. An element scrolled out of a
+        // scrollable container's view has an on-screen raw rect
+        // but no visible region; badging it anyway put its badge
+        // on unrelated content while the follow clicked the
+        // invisible element (the Dec 29 recurrence, reproduced
+        // on-device in both label modes).
+        assert!(HINT_JS_MODULE.contains("function __iron_visible_rect(el)"));
+        assert!(HINT_JS_MODULE.contains("getComputedStyle(p)"));
+        assert!(HINT_JS_MODULE.contains("cs.overflowX"));
+        assert!(HINT_JS_MODULE.contains("cs.overflowY"));
+        // Both decision points use it: activation (no badge, no
+        // label consumed) and reposition (a container scrolling
+        // mid-session unmatches the clipped hint).
+        assert!(HINT_JS_MODULE.contains("const rect = __iron_visible_rect(el);"));
+        assert!(HINT_JS_MODULE.contains("const rect = __iron_visible_rect(h.el);"));
+        // The raw-rect viewport test it replaced must not creep
+        // back as a second, divergent visibility rule.
+        assert!(!HINT_JS_MODULE.contains("rect.top < 0 || rect.left < 0"));
+        assert!(!HINT_JS_MODULE.contains("h.onscreen = rect.bottom > 0"));
     }
 
     #[test]
