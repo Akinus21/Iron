@@ -2470,6 +2470,18 @@ fn palette_apply_confirm(
     };
     entry.set_text(&new_text);
     entry.set_position(-1);
+    // The palette's changed handler picks the active column
+    // from the cursor position, but it ran during set_text —
+    // with the cursor still at its pre-populate spot (the start
+    // of the entry, typically) — so a programmatic populate of
+    // a URL command ("open ") leaves the Commands column active
+    // instead of advancing into History. Typed input doesn't
+    // hit this: typing the space moves the cursor first. (The
+    // legacy Enter populate has the same quirk and keeps it;
+    // this is the gamepad path.) Re-emit changed now that the
+    // cursor sits at the end, so the handler re-evaluates the
+    // column with the final text and cursor.
+    let _ = entry.emit_by_name::<()>("changed", &[]);
     {
         let mut st = state.borrow_mut();
         st.cmd_navigated = false;

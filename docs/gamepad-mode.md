@@ -261,8 +261,13 @@ gamepad mode:
 
 - **RT Confirm is state-aware.** On a URL-family command
   (`open`, `open-bookmark`, …) it populates `name ` and the
-  highlight advances into the History column, exactly as
-  Enter's populate does. On a command that takes a text
+  highlight advances into the History column. (Advancing is
+  a gamepad-path behaviour: the palette's column logic keys
+  off the entry cursor, which a programmatic populate leaves
+  stale, so the RT path re-evaluates it after populating.
+  Enter's legacy populate does not — typed input never hits
+  the difference, because typing the space moves the cursor
+  first.) On a command that takes a text
   argument (`find`, `search`, …) it populates `name ` and
   leaves the entry focused for OSK typing. On a no-argument
   command (`reload`, `settings`, …) it executes immediately.
