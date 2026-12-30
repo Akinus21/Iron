@@ -1716,14 +1716,32 @@ fn build_window(
                                     if all.is_empty() {
                                         show_status_toast(&status_label_cmd, &status_slot_cmd, "No bookmarks yet — bookmark-add saves the current page");
                                     } else {
-                                        activate_state.borrow_mut().bookmarks_only = true;
                                         // "open " flips the changed
                                         // handler into the History
                                         // column, which — with the
                                         // mode set — rebuilds it
-                                        // from bookmarks alone.
+                                        // from bookmarks alone. The
+                                        // mode is set AFTER the text:
+                                        // set_text fires changed with
+                                        // the cursor still at the
+                                        // start, which the handler
+                                        // reads as "still typing the
+                                        // command name" — the branch
+                                        // that clears this very mode
+                                        // (device proof, Dec 30,
+                                        // 2026: the surface never
+                                        // appeared). Set the text,
+                                        // park the cursor at the
+                                        // end, set the mode, then
+                                        // re-emit changed so the
+                                        // handler re-evaluates with
+                                        // the final state (the
+                                        // palette_apply_confirm
+                                        // pattern).
                                         e.set_text("open ");
                                         e.set_position(-1);
+                                        activate_state.borrow_mut().bookmarks_only = true;
+                                        let _ = e.emit_by_name::<()>("changed", &[]);
                                         {
                                             let mut st = activate_state.borrow_mut();
                                             st.selected_hist = 0;

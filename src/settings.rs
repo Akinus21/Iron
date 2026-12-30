@@ -841,8 +841,19 @@ pub fn show_settings_overlay(
             }
             _ if crate::is_ctrl_i(keyval, modifier) => {
                 // RT: Confirm. In the text sub-state it is the
-                // exit back to row navigation.
-                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                // exit back to row navigation — and ONLY there.
+                // A field can hold GTK focus without the
+                // sub-state (it keeps focus after exit_text, or
+                // was clicked directly), and routing those
+                // presses to exit_text swallowed the first
+                // confirm after editing a field (device proof,
+                // Dec 30, 2026: the first RT on a switch after
+                // leaving a field did nothing). The
+                // focus_inside_entry disjunct stays on the
+                // motion and Return arms, where falling through
+                // to the entry is correct; here it would eat
+                // the confirm.
+                if ctl_nav.borrow().in_text() {
                     ctl_nav.borrow_mut().exit_text();
                     return glib::Propagation::Stop;
                 }
