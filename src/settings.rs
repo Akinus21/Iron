@@ -140,6 +140,12 @@ impl SettingsNav {
     pub fn exit_text(&mut self) {
         self.in_text = false;
         self.root.grab_focus();
+        // Row navigation owns the pad again: restore the
+        // overlay marker the text sub-state released (see
+        // settings_apply_confirm's EnterText arm), so the OSK
+        // auto-show stays suppressed for the overlay. Its blur
+        // also hides any auto-owned OSK the typing showed.
+        crate::overlay_marker::acquire("settings");
     }
 
     fn request_close(&self) {
@@ -194,6 +200,18 @@ impl SettingsNav {
     }
 }
 
+/// The Linkding section's status line for a given field
+/// state: configured, or plainly not. Sync is all-or-nothing
+/// on the two fields (spawn_sync no-ops when either is
+/// blank), so anything short of both is "not configured".
+fn linkding_status_text(url: &str, token: &str) -> String {
+    if url.trim().is_empty() || token.trim().is_empty() {
+        "Not configured — bookmarks are stored locally only. Sync stays off until both the instance URL and the API token are set.".to_string()
+    } else {
+        "Configured — bookmarks sync with the instance above.".to_string()
+    }
+}
+
 /// Whether keyboard focus currently sits inside an Entry within
 /// the settings overlay (the entry itself or its internal text
 /// widget) — the mixed-input case: a touch tap into a field
@@ -217,6 +235,66 @@ fn focus_inside_entry(full: &GtkBox) -> bool {
         cur = w.parent();
     }
     false
+}
+
+/// Pop a GtkDropDown's popover up directly.
+///
+/// Confirm used to call `widget.activate()` here, on the
+/// theory that it is the click equivalent. On the handheld it
+/// silently did nothing (Dec 29 audit, verified live the same
+/// night): the key event reaches this handler and the switch
+/// stop flips, but on the dropdown stop no popover ever
+/// presents — focus never moves into one, and the next Down
+/// keeps walking the stop list. The same `activate()` call
+/// opens the popover in isolated GTK probes, so the failure is
+/// in how it composes with this window, not in the call's
+/// intent. `GtkPopover::popup()` is what the dropdown's own
+/// toggle button calls when clicked; calling it directly is
+/// the robust equivalent. Falls back to `activate()` if no
+/// popover child is found (a GTK internals change).
+fn open_dropdown_popover(widget: &gtk4::Widget) {
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if let Some(popover) = w.downcast_ref::<gtk4::Popover>() {
+            popover.popup();
+            return;
+        }
+        child = w.next_sibling();
+    }
+    widget.activate();
+}
+
+/// Perform Confirm (RT, or Enter in row navigation) on the
+/// nav's current stop: the click equivalent for its kind,
+/// decided by overlay_nav::stop_confirm. Acts after dropping
+/// the nav borrow — acting can re-enter the nav state (a
+/// Remove click rebuilds the stop list).
+fn settings_apply_confirm(nav: &Rc<RefCell<SettingsNav>>) {
+    let target = nav.borrow().confirm_target();
+    if let Some((kind, widget)) = target {
+        match crate::overlay_nav::stop_confirm(kind) {
+            crate::overlay_nav::StopConfirm::FlipSwitch => {
+                if let Some(sw) = widget.downcast_ref::<gtk4::Switch>() {
+                    sw.set_active(!sw.is_active());
+                }
+            }
+            crate::overlay_nav::StopConfirm::OpenPopover => {
+                open_dropdown_popover(&widget);
+            }
+            crate::overlay_nav::StopConfirm::ActivateButton => {
+                widget.activate();
+            }
+            crate::overlay_nav::StopConfirm::EnterText => {
+                // Typing into the field is genuine text input:
+                // release the overlay marker BEFORE the entry
+                // takes focus, so the OSK auto-show fires for
+                // it. exit_text re-acquires the marker.
+                crate::overlay_marker::release("settings");
+                widget.grab_focus();
+                nav.borrow_mut().enter_text();
+            }
+        }
+    }
 }
 
 /// Build and attach a full-window settings overlay to the given `Overlay`.
@@ -428,6 +506,21 @@ pub fn show_settings_overlay(
     ld_desc.set_halign(Align::Start);
     content.append(&ld_desc);
 
+    // The configured state, stated plainly. spawn_sync no-ops
+    // silently when either field is blank, and the section
+    // used to imply sync was one field away when in fact
+    // nothing was configured at all (Dec 29 audit — the Ally
+    // had shipped with both fields empty). Say which world we
+    // are in; the Save handler keeps this current.
+    let ld_status = Label::new(Some(&linkding_status_text(
+        &config.borrow().linkding_url,
+        &config.borrow().linkding_token,
+    )));
+    ld_status.add_css_class("caption");
+    ld_status.set_halign(Align::Start);
+    ld_status.set_margin_top(4);
+    content.append(&ld_status);
+
     let ld_url_row = GtkBox::new(Orientation::Horizontal, 8);
     ld_url_row.set_margin_top(8);
 
@@ -470,9 +563,14 @@ pub fn show_settings_overlay(
     let config_ld = config.clone();
     let ld_url_entry_c = ld_url_entry.clone();
     let ld_token_entry_c = ld_token_entry.clone();
+    let ld_status_c = ld_status.clone();
     save_ld_btn.connect_clicked(move |_btn| {
         let url = ld_url_entry_c.text().to_string().trim().to_string();
         let token = ld_token_entry_c.text().to_string().trim().to_string();
+        // Reflect what the fields now say, even if the save
+        // below refuses the URL: the status line describes the
+        // configuration, not the click.
+        ld_status_c.set_text(&linkding_status_text(&url, &token));
         // Home Page idiom: refuse the save and keep the old values
         // when the input is unusable — here, a non-empty URL that
         // is not an absolute http(s) URL with a host.
@@ -673,7 +771,11 @@ pub fn show_settings_overlay(
     full.append(&scroll);
 
     // --- Bottom escape hint ---
-    let esc_hint = Label::new(Some("Press Escape to close settings"));
+    let esc_hint = Label::new(Some(if config.borrow().gamepad_mode_enabled() {
+        "RT/Enter confirm · B/Esc back · View dismisses the keyboard"
+    } else {
+        "Press Escape to close settings"
+    }));
     esc_hint.add_css_class("caption");
     esc_hint.add_css_class("command-help");
     esc_hint.set_margin_bottom(4);
@@ -744,27 +846,22 @@ pub fn show_settings_overlay(
                     ctl_nav.borrow_mut().exit_text();
                     return glib::Propagation::Stop;
                 }
-                // Decide under the borrow, act after releasing
-                // it: acting can re-enter the nav state (a
-                // Remove click rebuilds the stop list).
-                let target = ctl_nav.borrow().confirm_target();
-                if let Some((kind, widget)) = target {
-                    match crate::overlay_nav::stop_confirm(kind) {
-                        crate::overlay_nav::StopConfirm::FlipSwitch => {
-                            if let Some(sw) = widget.downcast_ref::<gtk4::Switch>() {
-                                sw.set_active(!sw.is_active());
-                            }
-                        }
-                        crate::overlay_nav::StopConfirm::OpenPopover
-                        | crate::overlay_nav::StopConfirm::ActivateButton => {
-                            widget.activate();
-                        }
-                        crate::overlay_nav::StopConfirm::EnterText => {
-                            widget.grab_focus();
-                            ctl_nav.borrow_mut().enter_text();
-                        }
-                    }
+                settings_apply_confirm(&ctl_nav);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                // A on the pad is Enter in the Iron layer:
+                // Confirm too, in row navigation. (Before this,
+                // Enter did nothing at all in the overlay —
+                // half of the Dec 29 audit's "dropdowns don't
+                // open" report: the A press was simply unrouted.)
+                // In the text sub-state Enter belongs to the
+                // entry, as do the keys of a field focused
+                // directly (touch): fall through untouched.
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    return glib::Propagation::Proceed;
                 }
+                settings_apply_confirm(&ctl_nav);
                 glib::Propagation::Stop
             }
             gdk::Key::slash => {
@@ -786,6 +883,10 @@ pub fn show_settings_overlay(
     });
 
     overlay.add_overlay(&full);
+    // The overlay owns the pad while it is up: mark it before
+    // the caller grabs focus, so the entry focus it may take
+    // does not auto-show the OSK over it (overlay_marker).
+    crate::overlay_marker::acquire("settings");
     SettingsOverlay { root: full, nav }
 }
 

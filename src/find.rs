@@ -165,9 +165,14 @@ impl FindOverlay {
         close_btn.connect_clicked(move |_| {
             browser_close.stop_finding();
             container_close.unparent();
+            crate::overlay_marker::release("find");
         });
 
         overlay.add_overlay(&container);
+        // The find bar is a pad-navigation surface while it is
+        // up (overlay_marker): mark it before the entry takes
+        // focus so the OSK does not auto-show over it.
+        crate::overlay_marker::acquire("find");
         entry.grab_focus();
 
         self.container = Some(container);
@@ -183,6 +188,7 @@ impl FindOverlay {
         if let Some(container) = self.container.take() {
             container.unparent();
         }
+        crate::overlay_marker::release("find");
         self.match_label = None;
         self.entry = None;
         self.current_search = None;

@@ -40,6 +40,14 @@ pub enum CommandKind {
     /// entry focused so the argument can be typed (OSK on the
     /// handheld).
     TextArg,
+    /// Takes an OPTIONAL argument (`bookmark-add`): Confirm
+    /// executes the bare command immediately — its no-argument
+    /// form acts on the current page, which is the flow the pad
+    /// user means (the Dec 29 audit: bookmarking took two
+    /// confirms and said nothing). Enter keeps its legacy
+    /// populate semantics, so typing an explicit argument stays
+    /// one Enter away; only the RT path changes.
+    OptionalArg,
     /// Takes no argument (`back`, `reload`, `settings`, …):
     /// Confirm executes it immediately.
     NoArg,
@@ -50,13 +58,12 @@ pub enum CommandKind {
 /// palette's command list (aliases never appear there, but the
 /// *-del / delete-history forms are included so the table stays
 /// correct if the list grows them).
-const TEXT_ARG_COMMANDS: [&str; 12] = [
+const TEXT_ARG_COMMANDS: [&str; 11] = [
     "search",
     "search-add",
     "search-del",
     "find",
     "delete-history",
-    "bookmark-add",
     "bookmark-del",
     "compat-add",
     "compat-del",
@@ -65,12 +72,20 @@ const TEXT_ARG_COMMANDS: [&str; 12] = [
     "open-chromium",
 ];
 
+/// Commands whose argument is optional: the bare form is a
+/// complete action on the current page. `bookmark-del` is NOT
+/// one — it has no no-argument form (its parser rejects a
+/// missing URL), so it stays a text-arg command.
+const OPTIONAL_ARG_COMMANDS: [&str; 1] = ["bookmark-add"];
+
 /// Classify a palette command by how it takes its argument. URL
 /// commands defer to `command::is_url_command`, the same table
 /// the palette's existing populate logic uses.
 pub fn command_kind(name: &str) -> CommandKind {
     if crate::command::is_url_command(name) {
         CommandKind::Url
+    } else if OPTIONAL_ARG_COMMANDS.contains(&name) {
+        CommandKind::OptionalArg
     } else if TEXT_ARG_COMMANDS.contains(&name) {
         CommandKind::TextArg
     } else {
@@ -113,7 +128,7 @@ pub fn confirm_outcome(column: Column, kind: CommandKind, navigated: bool) -> Co
         Column::History => ConfirmOutcome::PopulateAndExecute,
         Column::Command => match kind {
             CommandKind::Url | CommandKind::TextArg => ConfirmOutcome::Populate,
-            CommandKind::NoArg => ConfirmOutcome::Execute,
+            CommandKind::NoArg | CommandKind::OptionalArg => ConfirmOutcome::Execute,
         },
     }
 }
@@ -175,6 +190,31 @@ pub fn back_step(ctx: &BackContext, is_escape: bool) -> BackStep {
                 BackStep::Close
             }
         }
+    }
+}
+
+/// Where a lateral keypress (Left/Right arrows, or the left
+/// stick's horizontal pair — Ctrl+Tab / Ctrl+Shift+Tab in the
+/// Iron layer) moves the palette's active column, if anywhere.
+///
+/// The Dec 29 audit: from a cold palette there was NO lateral
+/// route into the History column — the only zero-typing path
+/// was Confirm on `open`, which nobody would discover. Lateral
+/// movement is therefore a first-class route, but only while
+/// the entry is EMPTY: with text present, Left/Right are the
+/// entry's cursor keys (and Ctrl+Tab is argument editing
+/// territory), and stealing them would break typing. An empty
+/// entry has no cursor to move, so the keys are free to mean
+/// "the other column". Returns the column to activate, or None
+/// to leave the key alone.
+pub fn lateral_target(column: Column, entry_empty: bool, right: bool) -> Option<Column> {
+    if !entry_empty {
+        return None;
+    }
+    match (column, right) {
+        (Column::Command, true) => Some(Column::History),
+        (Column::History, false) => Some(Column::Command),
+        _ => None,
     }
 }
 
@@ -382,7 +422,6 @@ mod tests {
             "search-del",
             "find",
             "delete-history",
-            "bookmark-add",
             "bookmark-del",
             "compat-add",
             "compat-del",
@@ -392,6 +431,16 @@ mod tests {
         ] {
             assert_eq!(command_kind(name), CommandKind::TextArg, "{name}");
         }
+    }
+
+    #[test]
+    fn kind_classifies_optional_arg_commands() {
+        // bookmark-add's bare form bookmarks the current page —
+        // a complete action — so it is not a text-arg command
+        // for Confirm purposes. bookmark-del has no bare form
+        // and must not classify here.
+        assert_eq!(command_kind("bookmark-add"), CommandKind::OptionalArg);
+        assert_eq!(command_kind("bookmark-del"), CommandKind::TextArg);
     }
 
     #[test]
@@ -453,6 +502,36 @@ mod tests {
             confirm_outcome(Column::Command, CommandKind::NoArg, true),
             ConfirmOutcome::Execute
         );
+    }
+
+    #[test]
+    fn confirm_on_optional_arg_command_executes_the_bare_form() {
+        // One RT press on bookmark-add bookmarks the current
+        // page — no populate step, no second confirm.
+        assert_eq!(
+            confirm_outcome(Column::Command, CommandKind::OptionalArg, true),
+            ConfirmOutcome::Execute
+        );
+    }
+
+    // --- lateral_target ---
+
+    #[test]
+    fn lateral_moves_between_columns_only_with_an_empty_entry() {
+        assert_eq!(
+            lateral_target(Column::Command, true, true),
+            Some(Column::History)
+        );
+        assert_eq!(
+            lateral_target(Column::History, true, false),
+            Some(Column::Command)
+        );
+        // Already at the edge: no wrap.
+        assert_eq!(lateral_target(Column::Command, true, false), None);
+        assert_eq!(lateral_target(Column::History, true, true), None);
+        // Text present: the keys belong to the entry's cursor.
+        assert_eq!(lateral_target(Column::Command, false, true), None);
+        assert_eq!(lateral_target(Column::History, false, false), None);
     }
 
     #[test]

@@ -204,6 +204,69 @@ pub struct OpenCandidate {
 /// match.
 pub const BOOKMARK_BOOST: i32 = 300;
 
+/// The candidate list for the palette's bookmarks surface (the
+/// `bookmarks` command): every bookmark, in the store's own
+/// order (most recently added first), each flagged as a
+/// bookmark so the rows render with their ★ marker.
+pub fn bookmark_candidates(bookmarks: &[Bookmark]) -> Vec<OpenCandidate> {
+    bookmarks
+        .iter()
+        .map(|b| OpenCandidate {
+            url: b.url.clone(),
+            title: b.title.clone(),
+            is_bookmark: true,
+        })
+        .collect()
+}
+
+/// The host portion of a URL, lowercased, for duplicate
+/// grouping: scheme, port, path, query and fragment stripped.
+/// A URL with no scheme is treated as starting at its host.
+fn candidate_host(url: &str) -> String {
+    let after_scheme = url.split("://").nth(1).unwrap_or(url);
+    after_scheme
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// Collapse near-duplicate candidates: rows that share a
+/// normalized title AND a host keep only their first
+/// occurrence. Auth-challenge flows are the case that matters
+/// (the Dec 29 audit): a sign-in detour leaves a thicket of
+/// distinct URLs on one host, all titled e.g. "Sign in –
+/// Google Accounts", and they crowd every real page out of the
+/// middle column. The input is already ranked, so the first
+/// occurrence is the most relevant — and for the recency tail,
+/// the most recent. Two exemptions: rows with no title (their
+/// URL is their identity, already unique) and bookmarks (a
+/// deliberate save is never collapsed away). Bookmarks also
+/// never claim a slot: a history row that merely shares a
+/// title+host with a bookmark is not the bookmark's duplicate,
+/// so it is judged against the other history rows only.
+fn dedupe_candidates(candidates: Vec<OpenCandidate>) -> Vec<OpenCandidate> {
+    let mut seen: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        if cand.is_bookmark {
+            out.push(cand);
+            continue;
+        }
+        let title = cand.title.trim().to_lowercase();
+        if title.is_empty() {
+            out.push(cand);
+            continue;
+        }
+        let key = (title, candidate_host(&cand.url));
+        if seen.insert(key) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
 /// Merge history and bookmark matches for the `open` command into a
 /// single ranked candidate list.
 ///
@@ -296,9 +359,13 @@ pub fn merge_open_candidates(
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| b.2.cmp(&a.2))
     });
-    scored
+    // Rank first, then collapse same-title+host near-duplicates
+    // (auth-challenge thickets), then apply the limit — dedupe
+    // before the take, so collapsed rows free their slots for
+    // real pages below them.
+    let ranked: Vec<OpenCandidate> = scored.into_iter().map(|(_, _, _, cand)| cand).collect();
+    dedupe_candidates(ranked)
         .into_iter()
-        .map(|(_, _, _, cand)| cand)
         .take(limit)
         .collect()
 }
@@ -462,6 +529,79 @@ mod tests {
             .collect();
         let merged = merge_open_candidates("site", history, Vec::new(), 3);
         assert_eq!(merged.len(), 3);
+    }
+
+    // --- bookmark_candidates / dedupe_candidates ---
+
+    #[test]
+    fn bookmark_candidates_flags_every_row_and_keeps_store_order() {
+        let bms = vec![
+            bm("https://newer.com", "Newer", 20),
+            bm("https://older.com", "Older", 10),
+        ];
+        let cands = bookmark_candidates(&bms);
+        assert_eq!(cands.len(), 2);
+        assert!(cands.iter().all(|c| c.is_bookmark));
+        assert_eq!(cands[0].url, "https://newer.com");
+        assert_eq!(cands[1].url, "https://older.com");
+    }
+
+    #[test]
+    fn merge_collapses_same_title_same_host_near_duplicates() {
+        // The auth-challenge thicket: three distinct sign-in
+        // URLs, one title, one host — only the best-ranked
+        // (here most recent) survives, and the freed slots let
+        // the real page through.
+        let history = vec![
+            hist("https://accounts.google.com/signin?continue=a", "Sign in – Google Accounts", 300),
+            hist("https://accounts.google.com/signin?continue=b", "Sign in – Google Accounts", 200),
+            hist("https://accounts.google.com/v3/signin", "Sign in – Google Accounts", 100),
+            hist("https://example.com", "Example", 50),
+        ];
+        let merged = merge_open_candidates("", history, Vec::new(), 10);
+        let signins: Vec<_> = merged
+            .iter()
+            .filter(|c| c.title == "Sign in – Google Accounts")
+            .collect();
+        assert_eq!(signins.len(), 1, "merged: {:?}", merged);
+        assert_eq!(
+            signins[0].url,
+            "https://accounts.google.com/signin?continue=a"
+        );
+        assert!(merged.iter().any(|c| c.url == "https://example.com"));
+    }
+
+    #[test]
+    fn merge_keeps_same_title_on_different_hosts() {
+        let history = vec![
+            hist("https://a.example.com/home", "Home", 200),
+            hist("https://b.example.com/home", "Home", 100),
+        ];
+        let merged = merge_open_candidates("", history, Vec::new(), 10);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn merge_never_collapses_a_bookmark() {
+        // A bookmark sharing title+host with a history row is a
+        // deliberate save: both stay.
+        let history = vec![hist("https://example.com/a", "Example", 200)];
+        let bookmarks = vec![bm("https://example.com/b", "Example", 100)];
+        let merged = merge_open_candidates("", history, bookmarks, 10);
+        assert_eq!(merged.len(), 2, "merged: {:?}", merged);
+        assert!(merged.iter().any(|c| c.is_bookmark));
+    }
+
+    #[test]
+    fn merge_keeps_untitled_rows_even_on_one_host() {
+        // No title → the URL is the identity; distinct URLs are
+        // distinct rows.
+        let history = vec![
+            hist("https://example.com/a", "", 200),
+            hist("https://example.com/b", "", 100),
+        ];
+        let merged = merge_open_candidates("", history, Vec::new(), 10);
+        assert_eq!(merged.len(), 2);
     }
 
     #[test]

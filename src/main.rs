@@ -22,6 +22,7 @@ pub mod input_mode;
 pub mod linkding;
 pub mod noctalia;
 pub mod open_resolve;
+pub mod overlay_marker;
 pub mod overlay_nav;
 pub mod portal;
 pub mod recolor;
@@ -76,6 +77,11 @@ fn main() {
         println!("Iron {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+
+    // A previous Iron process may have died with an overlay
+    // open; its OSK-suppression markers (overlay_marker) must
+    // not leak into this run.
+    overlay_marker::clear_all();
 
     // File choosers must follow the system configuration. A desktop
     // can route xdg-desktop-portal's FileChooser interface to a
@@ -238,6 +244,7 @@ fn open_settings(
         Rc::new(move || {
             if let Some(ov) = settings_overlay.borrow_mut().take() {
                 ov.root.unparent();
+                crate::overlay_marker::release("settings");
             }
             browser.grab_focus();
         })
@@ -257,6 +264,15 @@ struct OverlayState {
     active: OverlaySection,
     cmd_navigated: bool,
     hist_navigated: bool,
+    /// Bookmarks surface mode (the `bookmarks` command): the
+    /// middle column lists bookmarks alone instead of the
+    /// merged open candidates. Set by the Bookmarks command's
+    /// execution; cleared by the changed handler as soon as
+    /// the entry leaves a URL command's argument (typing a
+    /// different command ends the mode). The state is rebuilt
+    /// on every palette open, so closing the palette clears
+    /// it too.
+    bookmarks_only: bool,
 }
 
 /// Interval between continuous-scroll steps while a page-scroll key
@@ -387,6 +403,7 @@ fn load_iron_chrome_css(provider: &CssProvider, tm: &Rc<RefCell<ThemeManager>>) 
          .iron-loading-bar > trough {{ min-height: 3px; background-color: transparent; border: none; }}\n\
          .iron-loading-bar > trough > progress {{ background-color: {accent}; border-radius: 0; min-height: 3px; }}\n\
          .iron-mode-indicator {{ background-color: alpha({accent}, 0.85); color: {on_accent}; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; opacity: 0.9; }}\n\
+         .iron-status-toast {{ background-color: alpha({accent}, 0.85); color: {on_accent}; font-size: 12px; font-weight: 600; padding: 4px 12px; border-radius: 4px; opacity: 0.95; }}\n\
          .gamepad-nav-highlight {{ background-color: alpha({accent}, 0.30); box-shadow: inset 4px 0 0 0 {accent}; font-weight: 700; }}\n",
         accent = palette.accent,
         on_accent = palette.on_accent,
@@ -564,6 +581,21 @@ fn build_window(
     mode_indicator.set_margin_bottom(10);
     mode_indicator.set_visible(false);
     overlay.add_overlay(&mode_indicator);
+
+    // Transient status toast: a bottom-centre line that
+    // confirms an action the pad flow otherwise performs
+    // silently (bookmark added/removed — the Dec 29 audit:
+    // two confirms and zero visible feedback). Driven through
+    // show_status_toast; the slot holds the pending hide timer
+    // so a second message replaces the first cleanly.
+    let status_toast = Label::new(None);
+    status_toast.add_css_class("iron-status-toast");
+    status_toast.set_halign(Align::Center);
+    status_toast.set_valign(Align::End);
+    status_toast.set_margin_bottom(10);
+    status_toast.set_visible(false);
+    overlay.add_overlay(&status_toast);
+    let status_toast_slot: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
     let compat_mgr: Rc<RefCell<compat::CompatList>> = Rc::new(RefCell::new(compat::CompatList::load()));
     window.set_content(Some(&overlay));
@@ -773,6 +805,8 @@ fn build_window(
     let bookmark_mgr_clone = bookmark_mgr.clone();
     let session_mgr_clone = session_mgr.clone();
     let compat_mgr_clone = compat_mgr.clone();
+    let status_toast_clone = status_toast.clone();
+    let status_toast_slot_clone = status_toast_slot.clone();
 
     let tm_watch = tm.clone();
     let noctalia_provider_watch = noctalia_provider.clone();
@@ -869,6 +903,7 @@ fn build_window(
                 }
                 if let Some(ov) = settings_overlay_clone.borrow_mut().take() {
                     ov.root.unparent();
+                    crate::overlay_marker::release("settings");
                     // Matches the command palette's own Escape handler
                     // below — without this, focus is left dangling after
                     // close, and every subsequent keybinding (Ctrl+i,
@@ -1290,7 +1325,7 @@ fn build_window(
                     full_overlay.append(&columns);
 
                     let esc_hint = Label::new(Some(if cfg_clone.borrow().gamepad_mode_enabled() {
-                        "↑/↓ navigate · RT confirm · B back · Enter populate/execute · Esc back/close"
+                        "↑/↓ navigate · ←/→ column · RT confirm · B back · Enter populate/execute · Esc back/close · View dismisses the keyboard"
                     } else {
                         "↑/↓ navigate · Enter/Tab populate · Enter on populated command execute · Esc close"
                     }));
@@ -1300,18 +1335,26 @@ fn build_window(
                     full_overlay.append(&esc_hint);
 
                     let state = Rc::new(RefCell::new(OverlayState {
-                        selected_cmd: -1,
+                        // The first command starts highlighted:
+                        // a cold palette with no highlight made
+                        // the first keypress blind (Dec 29
+                        // audit). Row 0 is `duplicate` — visible,
+                        // harmless, and Confirm on it does
+                        // exactly what the highlight promises.
+                        selected_cmd: 0,
                         selected_hist: -1,
                         active: OverlaySection::Command,
-                        cmd_navigated: false,
+                        cmd_navigated: true,
                         hist_navigated: false,
+                        bookmarks_only: false,
                     }));
 
                     let all_cmd_names: Vec<&str> = ALL_COMMANDS.iter().map(|(n, _)| *n).collect();
 
-                    rebuild_cmd_list(&cmd_list_widget, &all_cmd_names, -1);
+                    rebuild_cmd_list(&cmd_list_widget, &all_cmd_names, 0);
                     let initial = open_candidates(&history_mgr_clone, &bookmark_mgr_clone, "", 20);
                     rebuild_hist_list(&hist_list_widget, &initial, -1);
+                    update_highlight(&state, &cmd_list_widget, &hist_list_widget, cfg_clone.borrow().gamepad_mode_enabled());
 
                     let wv_for_cmd = browser_ref.clone();
                     let browser_cmd = browser_ref.clone();
@@ -1333,6 +1376,8 @@ fn build_window(
                     let iron_chrome_provider_cmd = iron_chrome_provider_clone.clone();
                     let history_mgr_changed = history_mgr_clone.clone();
                     let bookmark_mgr_changed = bookmark_mgr_clone.clone();
+                    let status_label_cmd = status_toast_clone.clone();
+                    let status_slot_cmd = status_toast_slot_clone.clone();
                     let entry_state = state.clone();
                     let entry_cmd_list = cmd_list_widget.clone();
                     let entry_hist_list = hist_list_widget.clone();
@@ -1354,6 +1399,10 @@ fn build_window(
                         st.hist_navigated = false;
 
                         if in_command {
+                            // Typing/filtering a command name: any
+                            // bookmarks surface mode ends here —
+                            // the user is back to picking a command.
+                            st.bookmarks_only = false;
                             st.active = OverlaySection::Command;
                             let filtered = fuzzy::filter(&all_cmd_names.iter().copied().collect::<Vec<_>>(), cmd_part, 50);
                             let filtered_refs: Vec<&str> = filtered.into_iter().collect();
@@ -1365,10 +1414,22 @@ fn build_window(
                             rebuild_cmd_list(&entry_cmd_list, &[cmd_part], -1);
                             // The `open` family fuzzy-matches history ∪
                             // bookmarks, bookmarks boosted — see
-                            // bookmarks::merge_open_candidates.
-                            let filtered = open_candidates(&history_mgr_changed, &bookmark_mgr_changed, arg_part, 50);
+                            // bookmarks::merge_open_candidates. In
+                            // bookmarks surface mode the column is
+                            // bookmarks alone (fuzzy-matched against
+                            // the argument when one is typed).
+                            let filtered = if st.bookmarks_only {
+                                if arg_part.is_empty() {
+                                    bookmarks::bookmark_candidates(&bookmark_mgr_changed.borrow().all())
+                                } else {
+                                    bookmarks::merge_open_candidates(arg_part, Vec::new(), bookmark_mgr_changed.borrow().all(), 50)
+                                }
+                            } else {
+                                open_candidates(&history_mgr_changed, &bookmark_mgr_changed, arg_part, 50)
+                            };
                             rebuild_hist_list(&entry_hist_list, &filtered, -1);
                         } else {
+                            st.bookmarks_only = false;
                             st.active = OverlaySection::Command;
                             let filtered = fuzzy::filter(
                                 &all_cmd_names.iter().copied().collect::<Vec<_>>(),
@@ -1443,6 +1504,11 @@ fn build_window(
                         // (the 1Password picker) so the focus reclaim
                         // below does not steal the keyboard from it.
                         let mut overlay_owns_focus = false;
+                        // Set when the command transforms the
+                        // palette instead of finishing with it
+                        // (the bookmarks surface): the palette
+                        // stays open and keeps focus.
+                        let mut keep_palette_open = false;
                         if let Some(cmd) = input.parse() {
                             match cmd {
                                 command::Command::Open(raw) => {
@@ -1490,6 +1556,7 @@ fn build_window(
                                     // Close the command overlay so the settings overlay owns focus.
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
                                         bar.unparent();
+                                        crate::overlay_marker::release("palette");
                                     }
                                     open_settings(&overlay_cmd, cfg_cmd.clone(), &browser_cmd, &settings_overlay_cmd);
                                 }
@@ -1590,6 +1657,7 @@ fn build_window(
                                     let target = url.unwrap_or_else(|| current_url.clone());
                                     if target.is_empty() {
                                         eprintln!("[bookmark] No page to bookmark");
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, "No page to bookmark");
                                     } else {
                                         // Bookmarking the page we're on
                                         // captures its real title; an
@@ -1603,6 +1671,10 @@ fn build_window(
                                         };
                                         bookmark_mgr_cmd.borrow_mut().add(&target, &title, &[]);
                                         eprintln!("[bookmark] Added: {}", target);
+                                        // The pad flow performs this
+                                        // silently otherwise (Dec 29
+                                        // audit): say it on screen.
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, &format!("Bookmarked {}", target));
                                         let cfg_ref = cfg_cmd.borrow();
                                         linkding::spawn_sync(&cfg_ref.linkding_url, &cfg_ref.linkding_token);
                                     }
@@ -1614,6 +1686,7 @@ fn build_window(
                                     let existing = bookmark_mgr_cmd.borrow().get(&url);
                                     if bookmark_mgr_cmd.borrow_mut().delete(&url) {
                                         eprintln!("[bookmark] Removed: {}", url);
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, &format!("Bookmark removed: {}", url));
                                         let cfg_ref = cfg_cmd.borrow();
                                         linkding::spawn_sync_after_delete(
                                             &cfg_ref.linkding_url,
@@ -1622,21 +1695,44 @@ fn build_window(
                                         );
                                     } else {
                                         eprintln!("[bookmark] Not bookmarked: {}", url);
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, &format!("Not bookmarked: {}", url));
                                     }
                                 }
                                 command::Command::Bookmarks => {
+                                    // The bookmarks surface: the
+                                    // palette's middle column,
+                                    // filtered to bookmarks alone
+                                    // (the ★-marked rendering the
+                                    // open candidates already use).
+                                    // Until now this command only
+                                    // eprintln!ed the list to a
+                                    // stderr nobody sees (Dec 29
+                                    // audit). The palette stays
+                                    // open in the mode; RT/Enter on
+                                    // a row opens the bookmark
+                                    // through the ordinary History
+                                    // column machinery.
                                     let all = bookmark_mgr_cmd.borrow().all();
                                     if all.is_empty() {
-                                        eprintln!("[bookmarks] No bookmarks yet — :bookmark-add saves the current page");
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, "No bookmarks yet — bookmark-add saves the current page");
                                     } else {
-                                        for b in &all {
-                                            if b.title.is_empty() {
-                                                eprintln!("[bookmark] {}", b.url);
-                                            } else {
-                                                eprintln!("[bookmark] {} — {}", b.url, b.title);
-                                            }
+                                        activate_state.borrow_mut().bookmarks_only = true;
+                                        // "open " flips the changed
+                                        // handler into the History
+                                        // column, which — with the
+                                        // mode set — rebuilds it
+                                        // from bookmarks alone.
+                                        e.set_text("open ");
+                                        e.set_position(-1);
+                                        {
+                                            let mut st = activate_state.borrow_mut();
+                                            st.selected_hist = 0;
+                                            st.hist_navigated = true;
                                         }
+                                        update_highlight(&activate_state, &activate_cmd_list, &activate_hist_list, cfg_cmd.borrow().gamepad_mode_enabled());
+                                        show_status_toast(&status_label_cmd, &status_slot_cmd, "Bookmarks — RT/Enter opens");
                                     }
+                                    keep_palette_open = true;
                                 }
                                 command::Command::ReloadTheme => {
                                     tm_cmd.borrow_mut().load();
@@ -1712,6 +1808,7 @@ fn build_window(
                                     overlay_owns_focus = true;
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
                                         bar.unparent();
+                                        crate::overlay_marker::release("palette");
                                     }
                                     autofill_ui::start(&overlay_cmd, browser_cmd.clone(), cfg_cmd.clone(), autofill_ui::FillMode::Login);
                                 }
@@ -1719,13 +1816,17 @@ fn build_window(
                                     overlay_owns_focus = true;
                                     if let Some(bar) = cmd_overlay_inner.borrow_mut().take() {
                                         bar.unparent();
+                                        crate::overlay_marker::release("palette");
                                     }
                                     autofill_ui::start(&overlay_cmd, browser_cmd.clone(), cfg_cmd.clone(), autofill_ui::FillMode::TotpOnly);
                                 }
                             }
                         }
-                        if let Some(bar) = cmd_overlay_c.borrow_mut().take() {
-                            bar.unparent();
+                        if !keep_palette_open {
+                            if let Some(bar) = cmd_overlay_c.borrow_mut().take() {
+                                bar.unparent();
+                                crate::overlay_marker::release("palette");
+                            }
                         }
                         // Only reclaim focus for the webview if the
                         // executed command didn't just open Settings
@@ -1734,7 +1835,7 @@ fn build_window(
                         // call was overriding that grab right back to
                         // the webview a moment later, breaking typing
                         // in either overlay's fields.
-                        if !overlay_owns_focus && settings_overlay_cmd.borrow().is_none() && history_overlay_cmd.borrow().is_none() {
+                        if !keep_palette_open && !overlay_owns_focus && settings_overlay_cmd.borrow().is_none() && history_overlay_cmd.borrow().is_none() {
                             wv_for_cmd.grab_focus();
                         }
                     });
@@ -1778,6 +1879,7 @@ fn build_window(
                                 }
                                 if let Some(bar) = cmd_overlay_esc.borrow_mut().take() {
                                     bar.unparent();
+                                    crate::overlay_marker::release("palette");
                                 }
                                 wv_weak_esc.grab_focus();
                                 return glib::Propagation::Stop;
@@ -1799,6 +1901,7 @@ fn build_window(
                                     overlay_nav::BackStep::Close => {
                                         if let Some(bar) = cmd_overlay_esc.borrow_mut().take() {
                                             bar.unparent();
+                                            crate::overlay_marker::release("palette");
                                         }
                                         wv_weak_esc.grab_focus();
                                         glib::Propagation::Stop
@@ -1807,6 +1910,49 @@ fn build_window(
                                         palette_apply_back_step(step, &key_state, &key_entry, &key_cmd_list, &key_hist_list, gamepad);
                                         glib::Propagation::Stop
                                     }
+                                }
+                            }
+                            gdk::Key::Left | gdk::Key::Right if gamepad => {
+                                // Lateral section movement: with
+                                // an empty entry there is no
+                                // cursor to move, so Left/Right
+                                // switch the active column (the
+                                // Dec 29 audit: no lateral route
+                                // into History existed). With
+                                // text present the keys are the
+                                // entry's cursor keys and fall
+                                // through — overlay_nav::
+                                // lateral_target rules on it.
+                                let column = match key_state.borrow().active {
+                                    OverlaySection::Command => overlay_nav::Column::Command,
+                                    OverlaySection::History => overlay_nav::Column::History,
+                                };
+                                match overlay_nav::lateral_target(column, key_entry.text().is_empty(), k == gdk::Key::Right) {
+                                    Some(target) => {
+                                        palette_apply_section_move(target, &key_state, &key_cmd_list, &key_hist_list, &key_cmd_scroll, &key_hist_scroll, gamepad);
+                                        glib::Propagation::Stop
+                                    }
+                                    None => glib::Propagation::Proceed,
+                                }
+                            }
+                            gdk::Key::Tab | gdk::Key::ISO_Left_Tab
+                                if gamepad && modifier.contains(gdk::ModifierType::CONTROL_MASK) =>
+                            {
+                                // The left stick's horizontal
+                                // pair in the Iron layer:
+                                // Ctrl+Tab right, Ctrl+Shift+Tab
+                                // (ISO_Left_Tab) left. Same
+                                // lateral ruling as the arrows.
+                                let column = match key_state.borrow().active {
+                                    OverlaySection::Command => overlay_nav::Column::Command,
+                                    OverlaySection::History => overlay_nav::Column::History,
+                                };
+                                match overlay_nav::lateral_target(column, key_entry.text().is_empty(), k == gdk::Key::Tab) {
+                                    Some(target) => {
+                                        palette_apply_section_move(target, &key_state, &key_cmd_list, &key_hist_list, &key_cmd_scroll, &key_hist_scroll, gamepad);
+                                        glib::Propagation::Stop
+                                    }
+                                    None => glib::Propagation::Proceed,
                                 }
                             }
                             _ if is_ctrl_i(k, modifier) => {
@@ -2015,6 +2161,11 @@ fn build_window(
 
                     *cmd_overlay_clone.borrow_mut() = Some(full_overlay.clone());
                     overlay.add_overlay(&full_overlay);
+                    // The palette owns the pad while it is up:
+                    // mark it before the entry takes focus, so
+                    // its text-input claim does not auto-show
+                    // the OSK over it (overlay_marker).
+                    crate::overlay_marker::acquire("palette");
                     entry.grab_focus();
 
                     return glib::Propagation::Stop;
@@ -2313,6 +2464,74 @@ fn scroll_list_row_into_view(scroll: &ScrolledWindow, list: &ListBox, idx: i32) 
         adj.set_value(y);
     } else if y + h > cur + page {
         adj.set_value(y + h - page);
+    }
+}
+
+/// Show a transient confirmation on the status toast (see the
+/// widget's creation in build_window): set the text, show the
+/// label, and arm the hide timer, replacing any pending one so
+/// back-to-back messages never stack timers.
+fn show_status_toast(
+    label: &Label,
+    slot: &Rc<RefCell<Option<glib::SourceId>>>,
+    text: &str,
+) {
+    label.set_text(text);
+    label.set_visible(true);
+    if let Some(id) = slot.borrow_mut().take() {
+        id.remove();
+    }
+    let label_c = label.clone();
+    let slot_c = slot.clone();
+    let id = glib::timeout_add_local(std::time::Duration::from_millis(2800), move || {
+        label_c.set_visible(false);
+        *slot_c.borrow_mut() = None;
+        glib::ControlFlow::Break
+    });
+    *slot.borrow_mut() = Some(id);
+}
+
+/// Apply a lateral section move in the palette (Left/Right, or
+/// the stick's Ctrl+Tab pair): activate the target column,
+/// seeding its highlight on the first row when none is engaged
+/// — a column you just switched to should never be blind.
+fn palette_apply_section_move(
+    target: overlay_nav::Column,
+    state: &Rc<RefCell<OverlayState>>,
+    cmd_list: &ListBox,
+    hist_list: &ListBox,
+    cmd_scroll: &ScrolledWindow,
+    hist_scroll: &ScrolledWindow,
+    gamepad: bool,
+) {
+    {
+        let mut st = state.borrow_mut();
+        match target {
+            overlay_nav::Column::Command => {
+                st.active = OverlaySection::Command;
+                if st.selected_cmd < 0 && listbox_row_count(cmd_list) > 0 {
+                    st.selected_cmd = 0;
+                    st.cmd_navigated = true;
+                }
+            }
+            overlay_nav::Column::History => {
+                st.active = OverlaySection::History;
+                if st.selected_hist < 0 && listbox_row_count(hist_list) > 0 {
+                    st.selected_hist = 0;
+                    st.hist_navigated = true;
+                }
+            }
+        }
+    }
+    update_highlight(state, cmd_list, hist_list, gamepad);
+    let st = state.borrow();
+    match st.active {
+        OverlaySection::Command => {
+            scroll_list_row_into_view(cmd_scroll, cmd_list, st.selected_cmd)
+        }
+        OverlaySection::History => {
+            scroll_list_row_into_view(hist_scroll, hist_list, st.selected_hist)
+        }
     }
 }
 

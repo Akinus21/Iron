@@ -231,9 +231,11 @@ Ctrl+Shift+Tab (left/right); the **D-pad** sends PageUp /
 PageDown; **RT** sends Ctrl+I; **B** sends an unmodified `/`.
 Overlay navigation therefore listens for the arrow keys (a
 physical keyboard) *and* Home/End *and* PageUp/PageDown as
-"move the highlight", and the stick's horizontal pair is left
-alone — the overlay columns are vertical lists, and column
-changes happen through Confirm, below.
+"move the highlight". The stick's horizontal pair
+(Ctrl+Tab / Ctrl+Shift+Tab) and the Left/Right arrows move
+between the palette's columns while its entry is empty —
+with text present they stay the entry's cursor keys (see
+the palette section).
 
 Shared rules, implemented once in `src/overlay_nav.rs`:
 
@@ -260,7 +262,7 @@ Keybindings — already had Up/Down selection per column. In
 gamepad mode:
 
 - **RT Confirm is state-aware.** On a URL-family command
-  (`open`, `open-bookmark`, …) it populates `name ` and the
+  (`open`, `new-window-open`, …) it populates `name ` and the
   highlight advances into the History column. (Advancing is
   a gamepad-path behaviour: the palette's column logic keys
   off the entry cursor, which a programmatic populate leaves
@@ -288,6 +290,39 @@ gamepad mode:
   contain slashes, and that is where they get typed. In
   command territory (or with a selection engaged) `/` is
   Back. Esc is never text, so Esc always steps the ladder.
+- **The first keypress is never blind.** The palette opens
+  with the first command already highlighted, and switching
+  columns seeds the target column's highlight on its first
+  row when none is engaged.
+- **Lateral movement.** Left/Right (and the stick's
+  Ctrl+Tab / Ctrl+Shift+Tab) switch between the Commands and
+  History columns — but only while the entry is empty. With
+  text present those keys are the entry's cursor/editing
+  keys and are left alone. (The Dec 29 audit found the only
+  zero-typing route into the History column was Confirm on
+  `open`, which nobody would discover.)
+- **The middle column is deduplicated.** Candidates that
+  share a title and a host collapse to their best-ranked
+  row, so an auth flow's thicket of near-identical sign-in
+  URLs ("Sign in – Google Accounts" × N) can't crowd out
+  real pages. Bookmarks and untitled rows are never
+  collapsed.
+- **`bookmarks` is a surface, not a printout.** Executing
+  the `bookmarks` command flips the palette into bookmarks
+  mode: the middle column lists bookmarks alone (★-marked),
+  the first is highlighted, and RT/Enter on a row opens it
+  through the ordinary History-column path. Typing a
+  different command (or closing the palette) leaves the
+  mode. (There is no `open-bookmark` command; this is the
+  flow that replaced the one earlier drafts described.)
+- **`bookmark-add` confirms once, and says so.** Its
+  argument is optional — the bare form bookmarks the current
+  page — so RT on it executes immediately instead of
+  populating for a second confirm. Enter keeps the legacy
+  populate, so an explicit URL argument is still typeable.
+  Add and delete both confirm on screen with a transient
+  status line ("Bookmarked …" / "Bookmark removed: …");
+  before, they printed to stderr and the user saw nothing.
 
 ### Settings
 
@@ -302,10 +337,20 @@ The list is re-collected whenever keybinding rows are
 rebuilt, so Remove/Add stay navigable.
 
 - Stick/D-pad/arrows move the highlight; RT Confirm acts per
-  the shared rules. On a dropdown, the popover that opens is
-  GTK's own: its arrow/Enter/Escape handling is native, and
-  Escape there closes the popover and returns to row
-  navigation.
+  the shared rules, and Enter is Confirm too in row
+  navigation (A on the pad — it previously did nothing here).
+  On a dropdown, Confirm pops GTK's own popover up directly
+  (`GtkPopover::popup()` on the dropdown's popover child):
+  `widget.activate()` was tried first and silently never
+  presented in this window, though it works in isolated GTK
+  probes. The popover's arrow/Enter/Escape handling is
+  native, and Escape there closes the popover and returns
+  to row navigation.
+- The Linkding section states its state plainly: with the
+  URL or the token empty it reads "Not configured —
+  bookmarks are stored locally only", because the sync
+  itself no-ops silently in that state and the section used
+  to imply it was one field away.
 - **Text sub-state.** Confirm on an entry gives it real GTK
   focus, so the OSK types into it normally. Confirm again, or
   Back, leaves the sub-state (focus returns to the overlay;
@@ -331,6 +376,27 @@ webview holds focus — pre-existing behaviour, unchanged.
 Previously pure display. It now has the same highlight
 model: stick/D-pad/arrows move, RT or Enter loads the
 highlighted URL and closes, Escape closes.
+
+### The OSK stays out of Iron's overlays
+
+Opening the palette, settings, or the find bar used to
+auto-show the on-screen keyboard over the overlay (their
+entries claim text input), and while the OSK is up it
+captures the pad — stick steps keys, RT types a letter —
+until View dismisses it. Nothing on screen said so (Dec 29
+audit). Now, while one of those overlays is open, Iron
+keeps a marker file per surface in `$XDG_RUNTIME_DIR`
+(`iron-overlay-palette` / `-settings` / `-find`, see
+`src/overlay_marker.rs`), and Tongs' input-method bridge
+suppresses auto-show for Iron while any marker exists: the
+overlay owns the pad. Entering a settings field's text
+sub-state releases the settings marker first, so typing
+there still brings the OSK up; leaving the sub-state
+restores it. The overlays' footers also name the manual
+escape: "View dismisses the keyboard". The 1Password
+picker is deliberately unmarked — typing the vault
+password on the OSK is its intended input path — and the
+history overlay needs no marker (it has no text entry).
 
 ### Deliberately excluded
 
