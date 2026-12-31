@@ -1867,6 +1867,18 @@ fn build_window(
                     let key_cfg = cfg_clone.clone();
 
                     let entry_key_ctl = EventControllerKey::new();
+                    // Capture phase, like the settings and window
+                    // controllers: as a bubble-phase controller the
+                    // entry consumed plain Left/Right as cursor
+                    // keys before the lateral arm below could see
+                    // them, so section movement only ever fired on
+                    // the stick's Ctrl+Tab pair (device proof, Dec
+                    // 30, 2026). Under capture every arm keeps its
+                    // existing ruling — the lateral arm still
+                    // Proceeds whenever the entry is non-empty, so
+                    // argument-territory cursor editing is the
+                    // entry's, untouched.
+                    entry_key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
                     entry.add_controller(entry_key_ctl.clone());
                     let cmd_overlay_esc = cmd_overlay_clone.clone();
                     let wv_weak_esc = browser_ref.clone();

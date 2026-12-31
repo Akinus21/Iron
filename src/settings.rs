@@ -237,31 +237,51 @@ fn focus_inside_entry(full: &GtkBox) -> bool {
     false
 }
 
-/// Pop a GtkDropDown's popover up directly.
+/// Cycle a GtkDropDown's selection by one step (wrapping),
+/// the gamepad path's substitute for opening its popover.
 ///
-/// Confirm used to call `widget.activate()` here, on the
-/// theory that it is the click equivalent. On the handheld it
-/// silently did nothing (Dec 29 audit, verified live the same
-/// night): the key event reaches this handler and the switch
-/// stop flips, but on the dropdown stop no popover ever
-/// presents — focus never moves into one, and the next Down
-/// keeps walking the stop list. The same `activate()` call
-/// opens the popover in isolated GTK probes, so the failure is
-/// in how it composes with this window, not in the call's
-/// intent. `GtkPopover::popup()` is what the dropdown's own
-/// toggle button calls when clicked; calling it directly is
-/// the robust equivalent. Falls back to `activate()` if no
-/// popover child is found (a GTK internals change).
-fn open_dropdown_popover(widget: &gtk4::Widget) {
-    let mut child = widget.first_child();
-    while let Some(w) = child {
-        if let Some(popover) = w.downcast_ref::<gtk4::Popover>() {
-            popover.popup();
-            return;
-        }
-        child = w.next_sibling();
+/// Two generations of programmatic popover opens were tried
+/// and both silently failed on the handheld (Dec 29–30, 2026):
+/// `widget.activate()` never presented one in this window,
+/// and calling `GtkPopover::popup()` on the dropdown's popover
+/// child reported visible but never mapped — a 0×6 allocation,
+/// in a minimal window and in a faithful replica of this
+/// overlay alike. Only a genuine pointer click presents the
+/// popover on this GTK/niri stack, and the pad cannot produce
+/// one reliably. So the gamepad path never opens it: cycling
+/// sets the selection directly, which fires the same
+/// selected-item-notify both dropdowns already persist through
+/// (config save, plus the live color-scheme apply). A mouse
+/// user's click on the dropdown is untouched by any of this —
+/// this function is only reached from the gamepad key handler.
+fn cycle_dropdown(widget: &gtk4::Widget, forward: bool) {
+    let Some(dd) = widget.downcast_ref::<gtk4::DropDown>() else {
+        return;
+    };
+    let Some(model) = dd.model() else {
+        return;
+    };
+    if let Some(next) =
+        crate::overlay_nav::cycled_index(dd.selected(), model.n_items(), forward)
+    {
+        dd.set_selected(next);
     }
-    widget.activate();
+}
+
+/// Perform Confirm's dropdown half, and Left/Right's: if the
+/// nav's current stop is a dropdown, cycle it in the given
+/// direction and report true. Anything else is not ours to
+/// consume. The target is read after dropping the nav borrow,
+/// like settings_apply_confirm, for the same re-entry reason.
+fn settings_cycle_highlighted_dropdown(nav: &Rc<RefCell<SettingsNav>>, forward: bool) -> bool {
+    let target = nav.borrow().confirm_target();
+    match target {
+        Some((StopKind::DropDown, widget)) => {
+            cycle_dropdown(&widget, forward);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Perform Confirm (RT, or Enter in row navigation) on the
@@ -278,8 +298,8 @@ fn settings_apply_confirm(nav: &Rc<RefCell<SettingsNav>>) {
                     sw.set_active(!sw.is_active());
                 }
             }
-            crate::overlay_nav::StopConfirm::OpenPopover => {
-                open_dropdown_popover(&widget);
+            crate::overlay_nav::StopConfirm::CycleDropDown => {
+                cycle_dropdown(&widget, true);
             }
             crate::overlay_nav::StopConfirm::ActivateButton => {
                 widget.activate();
@@ -772,7 +792,7 @@ pub fn show_settings_overlay(
 
     // --- Bottom escape hint ---
     let esc_hint = Label::new(Some(if config.borrow().gamepad_mode_enabled() {
-        "RT/Enter confirm · B/Esc back · View dismisses the keyboard"
+        "RT/Enter confirm · ←/→ adjust dropdown · B/Esc back · View dismisses the keyboard"
     } else {
         "Press Escape to close settings"
     }));
@@ -838,6 +858,40 @@ pub fn show_settings_overlay(
                 );
                 ctl_nav.borrow_mut().move_selection(down);
                 glib::Propagation::Stop
+            }
+            // The pad's horizontal inputs: Left/Right arrows,
+            // and the left stick's Ctrl+Tab / Ctrl+Shift+Tab
+            // pair. On a dropdown stop they adjust its value —
+            // backward and forward — since the gamepad path
+            // never opens the popover (see cycle_dropdown).
+            // On any other stop they are not ours: entries keep
+            // their cursor keys, and elsewhere the keys fall
+            // through exactly as before. In the text sub-state
+            // (or a field focused by touch) they are the
+            // entry's, unconditionally.
+            gdk::Key::Left | gdk::Key::Right => {
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    return glib::Propagation::Proceed;
+                }
+                let forward = keyval == gdk::Key::Right;
+                if settings_cycle_highlighted_dropdown(&ctl_nav, forward) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+            gdk::Key::Tab | gdk::Key::ISO_Left_Tab
+                if modifier.contains(gdk::ModifierType::CONTROL_MASK) =>
+            {
+                if ctl_nav.borrow().in_text() || focus_inside_entry(&ctl_full) {
+                    return glib::Propagation::Proceed;
+                }
+                let forward = keyval == gdk::Key::Tab;
+                if settings_cycle_highlighted_dropdown(&ctl_nav, forward) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
             }
             _ if crate::is_ctrl_i(keyval, modifier) => {
                 // RT: Confirm. In the text sub-state it is the

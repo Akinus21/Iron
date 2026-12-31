@@ -361,10 +361,16 @@ pub enum StopConfirm {
     /// Flip the switch (its active-notify handler saves config,
     /// exactly as a click does).
     FlipSwitch,
-    /// Open the dropdown's popover; GTK's own key handling owns
-    /// the popover while it is open, and Escape there returns to
-    /// row navigation.
-    OpenPopover,
+    /// Cycle the dropdown to its next value. A programmatic
+    /// popover open does not present on the handheld's GTK/niri
+    /// stack (proven Dec 30, 2026: the popover reports visible
+    /// but never maps), so the gamepad path never opens it —
+    /// Confirm advances the selection instead, which persists
+    /// through the same selected-item-notify a popover pick
+    /// would fire. Left/Right on the stop cycle backward and
+    /// forward. Mouse users still get the real popover; this
+    /// path is gamepad-only.
+    CycleDropDown,
     /// Activate the button (Save, Remove, Add Binding).
     ActivateButton,
     /// Enter the text sub-state: the entry takes real focus so
@@ -376,9 +382,29 @@ pub enum StopConfirm {
 pub fn stop_confirm(kind: StopKind) -> StopConfirm {
     match kind {
         StopKind::Switch => StopConfirm::FlipSwitch,
-        StopKind::DropDown => StopConfirm::OpenPopover,
+        StopKind::DropDown => StopConfirm::CycleDropDown,
         StopKind::Button => StopConfirm::ActivateButton,
         StopKind::Entry => StopConfirm::EnterText,
+    }
+}
+
+/// The index a dropdown cycle lands on: one step from
+/// `current` in the given direction, wrapping at both ends.
+/// An empty model has nowhere to go (None). An out-of-range
+/// `current` — GTK reports u32::MAX when nothing is selected —
+/// lands on an end: the first item going forward, the last
+/// going backward.
+pub fn cycled_index(current: u32, len: u32, forward: bool) -> Option<u32> {
+    if len == 0 {
+        return None;
+    }
+    if current >= len {
+        return Some(if forward { 0 } else { len - 1 });
+    }
+    if forward {
+        Some((current + 1) % len)
+    } else {
+        Some((current + len - 1) % len)
     }
 }
 
@@ -748,9 +774,47 @@ mod tests {
     #[test]
     fn stop_confirm_maps_each_kind_to_its_click_equivalent() {
         assert_eq!(stop_confirm(StopKind::Switch), StopConfirm::FlipSwitch);
-        assert_eq!(stop_confirm(StopKind::DropDown), StopConfirm::OpenPopover);
+        assert_eq!(stop_confirm(StopKind::DropDown), StopConfirm::CycleDropDown);
         assert_eq!(stop_confirm(StopKind::Button), StopConfirm::ActivateButton);
         assert_eq!(stop_confirm(StopKind::Entry), StopConfirm::EnterText);
+    }
+
+    // --- cycled_index ---
+
+    #[test]
+    fn cycled_index_steps_and_wraps_forward() {
+        assert_eq!(cycled_index(0, 3, true), Some(1));
+        assert_eq!(cycled_index(1, 3, true), Some(2));
+        assert_eq!(cycled_index(2, 3, true), Some(0));
+    }
+
+    #[test]
+    fn cycled_index_steps_and_wraps_backward() {
+        assert_eq!(cycled_index(2, 3, false), Some(1));
+        assert_eq!(cycled_index(1, 3, false), Some(0));
+        assert_eq!(cycled_index(0, 3, false), Some(2));
+    }
+
+    #[test]
+    fn cycled_index_single_item_stays_put() {
+        assert_eq!(cycled_index(0, 1, true), Some(0));
+        assert_eq!(cycled_index(0, 1, false), Some(0));
+    }
+
+    #[test]
+    fn cycled_index_empty_model_has_nowhere_to_go() {
+        assert_eq!(cycled_index(0, 0, true), None);
+        assert_eq!(cycled_index(0, 0, false), None);
+    }
+
+    #[test]
+    fn cycled_index_invalid_current_lands_on_an_end() {
+        // GTK's "nothing selected" sentinel.
+        assert_eq!(cycled_index(u32::MAX, 3, true), Some(0));
+        assert_eq!(cycled_index(u32::MAX, 3, false), Some(2));
+        // Any other out-of-range value behaves the same.
+        assert_eq!(cycled_index(7, 3, true), Some(0));
+        assert_eq!(cycled_index(7, 3, false), Some(2));
     }
 
     #[test]

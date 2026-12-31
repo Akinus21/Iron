@@ -251,7 +251,8 @@ Shared rules, implemented once in `src/overlay_nav.rs`:
   Confirm acts.
 - **Confirm is the click.** On a switch it flips it (the
   existing change handler saves the config); on a dropdown it
-  opens the popover; on a button it activates it; on a text
+  cycles the value (see Settings — the popover never opens on
+  the gamepad path); on a button it activates it; on a text
   entry it enters the text sub-state below.
 
 ### Command palette
@@ -339,13 +340,22 @@ rebuilt, so Remove/Add stay navigable.
 - Stick/D-pad/arrows move the highlight; RT Confirm acts per
   the shared rules, and Enter is Confirm too in row
   navigation (A on the pad — it previously did nothing here).
-  On a dropdown, Confirm pops GTK's own popover up directly
-  (`GtkPopover::popup()` on the dropdown's popover child):
-  `widget.activate()` was tried first and silently never
-  presented in this window, though it works in isolated GTK
-  probes. The popover's arrow/Enter/Escape handling is
-  native, and Escape there closes the popover and returns
-  to row navigation.
+  On a dropdown, Confirm **cycles the value forward** instead
+  of opening the popover, and Left/Right (or the stick's
+  Ctrl+Tab / Ctrl+Shift+Tab) cycle it backward and forward
+  while the dropdown stop is highlighted. Cycling sets the
+  selection directly, which persists through the same
+  selected-item-notify a popover pick would fire. The popover
+  itself is never opened on the gamepad path: two generations
+  of programmatic opens (`widget.activate()`, then
+  `GtkPopover::popup()` on the dropdown's popover child)
+  silently failed to present on this GTK/niri stack — the
+  popover reported visible but never mapped — and only a
+  genuine pointer click presents it, which the pad cannot
+  produce reliably (device proofs, Dec 29–30, 2026). A mouse
+  user's click on a dropdown still opens the real popover;
+  none of this path is consulted outside gamepad mode. The
+  settings footer names the adjust keys in gamepad mode.
 - The Linkding section states its state plainly: with the
   URL or the token empty it reads "Not configured —
   bookmarks are stored locally only", because the sync
