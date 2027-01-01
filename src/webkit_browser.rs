@@ -17,6 +17,12 @@ pub struct WebKitBrowserWrapper {
     /// portal.rs): only then may a TLS failure raise the
     /// user-confirmed proceed prompt.
     portal_armed: Rc<RefCell<bool>>,
+    /// The armed omnibox search fallback (see
+    /// `arm_search_fallback`): (resolved URL, search URL) for
+    /// the in-flight navigation that typed host-like text
+    /// produced, or None. Consumed by the first load failure
+    /// after arming and cleared by the first committed load.
+    search_fallback: Rc<RefCell<Option<(String, String)>>>,
 }
 
 impl WebKitBrowserWrapper {
@@ -69,6 +75,7 @@ impl WebKitBrowserWrapper {
             title: Rc::new(RefCell::new(title_str.clone())),
             is_loading: Rc::new(RefCell::new(true)),
             portal_armed: Rc::new(RefCell::new(false)),
+            search_fallback: Rc::new(RefCell::new(None)),
         };
 
         // Apply colour scheme *before* loading the URL so the first
@@ -603,6 +610,22 @@ impl WebKitBrowserWrapper {
         });
     }
 
+    /// Arm the omnibox search fallback for the navigation
+    /// about to start: if it fails because the host name does
+    /// not resolve, load `search_url` (a search for the
+    /// original typed text) instead of leaving the user on the
+    /// error page. The caller arms only navigations that typed
+    /// host-like text produced (open_resolve's HostLike and
+    /// BareWord kinds) — never a URL the user typed in full,
+    /// whose failure is a genuine error. The arm is consumed
+    /// by the first load failure that follows and cleared by
+    /// the first committed load, so it can never fire on a
+    /// later, unrelated navigation.
+    pub fn arm_search_fallback(&self, resolved_url: &str, search_url: &str) {
+        *self.search_fallback.borrow_mut() =
+            Some((resolved_url.to_string(), search_url.to_string()));
+    }
+
     /// Registers recovery for failed page loads.
     ///
     /// When WebKit's network process dies — observed in the wild as
@@ -620,6 +643,11 @@ impl WebKitBrowserWrapper {
     /// guard (15s window, cleared on the next committed navigation)
     /// makes a retry loop impossible — a genuinely unreachable page
     /// fails twice and then stays failed, as it should.
+    ///
+    /// Ahead of the retry, the handler also honours the armed
+    /// omnibox search fallback (see `arm_search_fallback`): a
+    /// DNS failure on the armed host loads the search URL
+    /// instead, and the error page never appears.
     pub fn setup_load_failure_recovery(&self) {
         // (uri, when) of the most recent automatic retry, if any.
         let last_retry: Rc<RefCell<Option<(String, std::time::Instant)>>> =
@@ -627,15 +655,37 @@ impl WebKitBrowserWrapper {
 
         {
             let last_retry = last_retry.clone();
+            let search_fallback = self.search_fallback.clone();
             self.web_view.connect_load_changed(move |_wv, load_event| {
                 if load_event == webkit6::LoadEvent::Committed {
                     *last_retry.borrow_mut() = None;
+                    // A committed load means the armed
+                    // navigation (or its redirect) reached a
+                    // server; the fallback's moment has passed.
+                    *search_fallback.borrow_mut() = None;
                 }
             });
         }
 
+        let search_fallback = self.search_fallback.clone();
         self.web_view.connect_load_failed(move |wv, _load_event, failing_uri, error| {
             eprintln!("[load] failed for {}: {}", failing_uri, error);
+            // The omnibox search fallback gets first claim on
+            // the failure: the arm is consumed either way, and
+            // it fires only for a DNS failure on the armed
+            // host (see search_fallback_target). Anything else
+            // falls through to the retry logic below — a TLS
+            // failure or a refused connection on a real host
+            // keeps its error page, as it should.
+            let armed = search_fallback.borrow_mut().take();
+            if let Some(target) = search_fallback_target(&armed, failing_uri, error) {
+                eprintln!(
+                    "[load] search fallback: {} did not resolve; loading {}",
+                    failing_uri, target
+                );
+                wv.load_uri(&target);
+                return true;
+            }
             if !load_error_is_recoverable(error) {
                 return false;
             }
@@ -721,6 +771,65 @@ pub fn apply_color_scheme(web_view: &WebView, scheme: &str) {
     }
 }
 
+/// Classifies a `load-failed` error as a name-resolution
+/// failure: the host in the URL does not exist (or cannot be
+/// looked up). This is the one failure class the omnibox
+/// search fallback acts on — the line Chrome draws. A host
+/// that resolves but refuses the connection, a TLS failure on
+/// a real host, and an HTTP error all mean a server was (or
+/// could have been) reached, so they keep their error page.
+/// libsoup surfaces DNS failures as GIO's HostNotFound; TLS
+/// errors arrive through the separate load-failed-with-tls-
+/// errors signal and never reach this classifier as GIO
+/// errors, and no WebKitNetworkError kind means "no such
+/// host", so neither can trip it.
+fn load_error_is_dns_failure(error: &glib::Error) -> bool {
+    matches!(
+        error.kind::<gio::IOErrorEnum>(),
+        Some(gio::IOErrorEnum::HostNotFound)
+    )
+}
+
+/// Decide the omnibox search fallback for one load failure:
+/// Some(search URL) when an arm is in force, the failing URI
+/// is on the armed host, and the error is a DNS failure —
+/// else None (the caller falls through to its normal error
+/// handling). Pure over its inputs so the decision is
+/// unit-testable without a live WebView. The host comparison
+/// (not a string comparison) is deliberate: WebKit reports
+/// the failing URI with a trailing slash the armed URL may
+/// not have, and a redirect that stays on the armed host is
+/// still the user's navigation.
+fn search_fallback_target(
+    armed: &Option<(String, String)>,
+    failing_uri: &str,
+    error: &glib::Error,
+) -> Option<String> {
+    let (armed_url, search_url) = armed.as_ref()?;
+    if !load_error_is_dns_failure(error) {
+        return None;
+    }
+    let armed = url::Url::parse(armed_url).ok()?;
+    let failing = url::Url::parse(failing_uri).ok()?;
+    // Effective port: the explicit port, else the scheme's
+    // default (the pinned url crate has no port_or_known_port).
+    let effective_port = |u: &url::Url| {
+        u.port().or(match u.scheme() {
+            "http" | "ws" => Some(80),
+            "https" | "wss" => Some(443),
+            "ftp" => Some(21),
+            _ => None,
+        })
+    };
+    let same_host = armed.host_str() == failing.host_str()
+        && effective_port(&armed) == effective_port(&failing);
+    if same_host {
+        Some(search_url.clone())
+    } else {
+        None
+    }
+}
+
 /// Classifies a `load-failed` error as a transport-level failure
 /// worth one automatic retry (see `setup_load_failure_recovery`).
 /// Kept as a free function over the error value alone so it can be
@@ -773,5 +882,66 @@ mod tests {
     fn unrelated_error_is_not_recoverable() {
         let err = glib::Error::new(glib::FileError::Noent, "no such file");
         assert!(!load_error_is_recoverable(&err));
+    }
+
+    // --- Omnibox search fallback ---
+
+    fn dns_error() -> glib::Error {
+        glib::Error::new(gio::IOErrorEnum::HostNotFound, "No such host")
+    }
+
+    #[test]
+    fn dns_failure_is_the_fallback_class() {
+        assert!(load_error_is_dns_failure(&dns_error()));
+        // Reached a resolver/DNS path but the failure is a
+        // different one: not the fallback's business.
+        let refused = glib::Error::new(gio::IOErrorEnum::ConnectionRefused, "refused");
+        assert!(!load_error_is_dns_failure(&refused));
+        // WebKit's own network errors never mean "no such host".
+        let failed = glib::Error::new(webkit6::NetworkError::Failed, "boom");
+        assert!(!load_error_is_dns_failure(&failed));
+        // A TLS failure on a real host keeps its error page.
+        let tls = glib::Error::new(gio::TlsError::Unavailable, "tls");
+        assert!(!load_error_is_dns_failure(&tls));
+    }
+
+    #[test]
+    fn fallback_fires_for_armed_host_dns_failure() {
+        let armed = Some((
+            "https://news.ai.com".to_string(),
+            "https://duckduckgo.com/?q=news.ai.com".to_string(),
+        ));
+        // WebKit reports the failing URI with a trailing slash.
+        assert_eq!(
+            search_fallback_target(&armed, "https://news.ai.com/", &dns_error()),
+            Some("https://duckduckgo.com/?q=news.ai.com".to_string())
+        );
+    }
+
+    #[test]
+    fn fallback_stays_out_of_real_errors() {
+        let armed = Some((
+            "https://news.ai.com".to_string(),
+            "https://duckduckgo.com/?q=news.ai.com".to_string(),
+        ));
+        // The host resolved but refused: a server's answer, not
+        // a missing name — error page, no search.
+        let refused = glib::Error::new(gio::IOErrorEnum::ConnectionRefused, "refused");
+        assert_eq!(
+            search_fallback_target(&armed, "https://news.ai.com/", &refused),
+            None
+        );
+        // A different host failing (a redirect target, a later
+        // navigation) is not the armed navigation.
+        assert_eq!(
+            search_fallback_target(&armed, "https://other.example/", &dns_error()),
+            None
+        );
+        // No arm, no fallback — plain link clicks that die keep
+        // their error page.
+        assert_eq!(
+            search_fallback_target(&None, "https://news.ai.com/", &dns_error()),
+            None
+        );
     }
 }

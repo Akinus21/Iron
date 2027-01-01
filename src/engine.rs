@@ -258,6 +258,18 @@ impl Browser {
         }
     }
 
+    /// See `WebKitBrowserWrapper::arm_search_fallback`. The
+    /// CEF arm is a no-op: the fallback is a WebKit-engine
+    /// behaviour today (the default build), and CEF's load
+    /// error path would need its own wiring in cef_browser.rs.
+    pub fn arm_search_fallback(&self, resolved_url: &str, search_url: &str) {
+        match self {
+            Browser::WebKit(w) => w.arm_search_fallback(resolved_url, search_url),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
     /// Load Iron-generated HTML (the welcome page) into the view.
     /// WebKit only: a CEF tab is never the initial page of a window
     /// (engine selection only routes listed domains there), so the

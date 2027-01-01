@@ -25,6 +25,19 @@
 //! snapshot, and the search template, so it is unit-testable
 //! without a browser (see the tests below, which also run in a
 //! scratch harness outside the full crate).
+//!
+//! `resolve_open_classified` also reports WHICH rule fired
+//! (`OpenKind`). The caller needs it for the navigation-time
+//! search fallback: when a URL we synthesized from host-like
+//! typed text (rules 1 and 3 — the user typed something that
+//! looked like an address but never named a scheme) fails to
+//! load because the name does not resolve, the browser replaces
+//! the dead navigation with a search for the original text
+//! instead of stranding the user on an error page — Chrome's
+//! behaviour for the same input. A URL the user typed in full
+//! (scheme and all) is NOT eligible: its failure is a real
+//! error page's job. The fallback itself lives in
+//! webkit_browser.rs; this module only classifies.
 
 /// One history row, as the resolver needs it. A plain snapshot
 /// struct so the resolver stays decoupled from the history store.
@@ -36,6 +49,29 @@ pub struct HistoryEntry {
     pub last_visit: i64,
 }
 
+/// Which resolution rule produced the URL. The navigation-time
+/// search fallback (see the module docs) is armed only for
+/// `HostLike` and `BareWord` — the two rules where Iron
+/// synthesized a URL from text the user typed as an address
+/// without ever naming a scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    /// Empty input; nothing to load.
+    Empty,
+    /// A complete URL the user typed (scheme present).
+    ExplicitUrl,
+    /// A scheme-less host-like token; `https://` was prepended.
+    HostLike,
+    /// A localhost / IP literal; `http://` was prepended.
+    LocalLiteral,
+    /// A fuzzy match against browsing history.
+    History,
+    /// A bare word; `https://<word>.com` was synthesized.
+    BareWord,
+    /// Fell through to the search engine.
+    Search,
+}
+
 /// Resolve a `:open` argument to the URL to load. Returns an
 /// empty string for empty input (the caller loads nothing).
 pub fn resolve_open(
@@ -43,63 +79,81 @@ pub fn resolve_open(
     history: &[HistoryEntry],
     search_template: Option<&str>,
 ) -> String {
+    resolve_open_classified(input, history, search_template).0
+}
+
+/// `resolve_open`, also reporting which rule fired.
+pub fn resolve_open_classified(
+    input: &str,
+    history: &[HistoryEntry],
+    search_template: Option<&str>,
+) -> (String, OpenKind) {
     let input = input.trim();
     if input.is_empty() {
-        return String::new();
+        return (String::new(), OpenKind::Empty);
     }
 
     // 1. Explicit URL / host-like.
-    if let Some(url) = explicit_url(input) {
-        return url;
+    if let Some((url, kind)) = explicit_url(input) {
+        return (url, kind);
     }
 
     // 2. History fuzzy match on host and title.
     if let Some(url) = history_match(input, history) {
-        return url;
+        return (url, OpenKind::History);
     }
 
     // 3. Bare word -> https://<word>.com
     if is_bare_word(input) {
-        return format!("https://{}.com", input.to_lowercase());
+        return (format!("https://{}.com", input.to_lowercase()), OpenKind::BareWord);
     }
 
     // 4. Default search engine.
-    let encoded = urlencoding::encode(input);
+    (search_url_for(input, search_template), OpenKind::Search)
+}
+
+/// Rule 4 on its own: the search URL for a query string, using
+/// the configured engine's template (DuckDuckGo when no usable
+/// template is configured). Also used to build the target of
+/// the navigation-time search fallback, where the "query" is
+/// the original typed text of a failed host-like navigation.
+pub fn search_url_for(input: &str, search_template: Option<&str>) -> String {
+    let encoded = urlencoding::encode(input.trim());
     match search_template {
         Some(template) if template.contains("{}") => template.replace("{}", &encoded),
         _ => format!("https://duckduckgo.com/?q={}", encoded),
     }
 }
 
-/// Rule 1: return the normalized URL when the input is an
-/// explicit URL or a host-like token, else None.
-fn explicit_url(input: &str) -> Option<String> {
+/// Rule 1: return the normalized URL and its kind when the
+/// input is an explicit URL or a host-like token, else None.
+fn explicit_url(input: &str) -> Option<(String, OpenKind)> {
     // Already has a scheme with an authority part: pass through
     // untouched (https://…, file://…, ftp://…).
     if input.contains("://") {
-        return Some(input.to_string());
+        return Some((input.to_string(), OpenKind::ExplicitUrl));
     }
     let has_whitespace = input.chars().any(char::is_whitespace);
     if !has_whitespace {
         if let Some(url) = local_literal(input) {
-            return Some(url);
+            return Some((url, OpenKind::LocalLiteral));
         }
         // host:port (example.com:8080): the segment before the
         // colon contains a dot, which no scheme in real use does
         // (mailto:, about:, data: all have dot-free schemes).
         let pre_colon = input.split(':').next().unwrap_or("");
         if input.contains(':') && pre_colon.contains('.') {
-            return Some(format!("https://{}", input));
+            return Some((format!("https://{}", input), OpenKind::HostLike));
         }
         // Scheme without "//" (about:blank, data:…, mailto:…):
         // already a complete URL.
         if has_scheme_prefix(input) {
-            return Some(input.to_string());
+            return Some((input.to_string(), OpenKind::ExplicitUrl));
         }
         // Host-like: one token with a dot (example.com,
         // example.com/path?q=1, sub.example.co.uk).
         if input.contains('.') {
-            return Some(format!("https://{}", input));
+            return Some((format!("https://{}", input), OpenKind::HostLike));
         }
     }
     None
@@ -327,5 +381,41 @@ mod tests {
         // history row on a google subdomain.
         let h = vec![entry("https://maps.google.com/", "Maps", 500, 999)];
         assert_eq!(resolve_open("google.com", &h, DDG), "https://google.com");
+    }
+
+    #[test]
+    fn classification_names_each_rule() {
+        let h = gabriel_history();
+        let kind = |s: &str| resolve_open_classified(s, &h, DDG).1;
+        assert_eq!(kind(""), OpenKind::Empty);
+        assert_eq!(kind("https://example.com/x"), OpenKind::ExplicitUrl);
+        assert_eq!(kind("about:blank"), OpenKind::ExplicitUrl);
+        assert_eq!(kind("news.ai.com"), OpenKind::HostLike);
+        assert_eq!(kind("example.com:8080/app"), OpenKind::HostLike);
+        assert_eq!(kind("localhost:8080"), OpenKind::LocalLiteral);
+        assert_eq!(kind("127.0.0.1:3000"), OpenKind::LocalLiteral);
+        assert_eq!(kind("nx"), OpenKind::History);
+        assert_eq!(kind("how do magnets work"), OpenKind::Search);
+        // Bare word needs an empty history to reach rule 3.
+        assert_eq!(
+            resolve_open_classified("flibberty", &[], DDG),
+            ("https://flibberty.com".to_string(), OpenKind::BareWord)
+        );
+    }
+
+    #[test]
+    fn search_url_for_uses_the_configured_template() {
+        assert_eq!(
+            search_url_for("news.ai.com", DDG),
+            "https://duckduckgo.com/?q=news.ai.com"
+        );
+        assert_eq!(
+            search_url_for("news.ai.com", Some("https://www.google.com/search?q={}")),
+            "https://www.google.com/search?q=news.ai.com"
+        );
+        assert_eq!(
+            search_url_for("two words", None),
+            "https://duckduckgo.com/?q=two%20words"
+        );
     }
 }

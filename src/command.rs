@@ -105,12 +105,19 @@ impl CommandInput {
                 if rest.is_empty() {
                     None
                 } else {
-                    let url = if rest.starts_with("http") {
-                        rest.to_string()
-                    } else {
-                        format!("https://{}", rest)
-                    };
-                    Some(Command::Open(url))
+                    // The argument goes to open_resolve RAW.
+                    // This arm used to pre-wrap it in https://,
+                    // which destroyed the resolver's input: a
+                    // multi-word phrase arrived as the literal
+                    // URL "https://how do magnets work" (passed
+                    // through by rule 1, failed with "The URL
+                    // can't be shown"), a bare word could never
+                    // reach the history rule, and the resolver
+                    // could not tell a typed host from a typed
+                    // URL — the distinction the DNS search
+                    // fallback keys on. resolve_open owns all
+                    // of that classification now.
+                    Some(Command::Open(rest.to_string()))
                 }
             }
             "new-window-open" | "nwo" => {
@@ -297,17 +304,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_open_command_auto_prepends_https() {
+    fn parse_open_command_passes_the_argument_raw() {
+        // No https:// pre-wrap: open_resolve classifies the
+        // typed text itself (host, bare word, phrase).
         let input = CommandInput::new("open example.com");
         let cmd = input.parse();
-        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "example.com"));
+        let input = CommandInput::new("open how do magnets work");
+        let cmd = input.parse();
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "how do magnets work"));
     }
 
     #[test]
     fn parse_o_alias_works() {
         let input = CommandInput::new("o example.com");
         let cmd = input.parse();
-        assert!(matches!(cmd, Some(Command::Open(url)) if url == "https://example.com"));
+        assert!(matches!(cmd, Some(Command::Open(url)) if url == "example.com"));
     }
 
     // --- parse: navigation commands ---

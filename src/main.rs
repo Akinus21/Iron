@@ -1526,13 +1526,25 @@ fn build_window(
                                             }
                                         }).collect();
                                     let template = cfg_cmd.borrow().search.default_engine().map(|e| e.template.clone());
-                                    let url = crate::open_resolve::resolve_open(&raw, &snapshot, template.as_deref());
+                                    let (url, kind) = crate::open_resolve::resolve_open_classified(&raw, &snapshot, template.as_deref());
                                     if !url.is_empty() {
                                         if crate::chromium::needs_handoff(&url, &cef_domains_cmd.borrow()) {
                                             crate::chromium::open_external_chromium(&url);
                                         } else if compat.borrow().matches(&url) {
                                             crate::compat::CompatList::open_external(&url);
                                         } else {
+                                            // Omnibox search fallback:
+                                            // a URL synthesized from
+                                            // host-like typed text
+                                            // (never a URL typed in
+                                            // full) that turns out not
+                                            // to resolve becomes a
+                                            // search for the typed
+                                            // text, not an error page.
+                                            if matches!(kind, crate::open_resolve::OpenKind::HostLike | crate::open_resolve::OpenKind::BareWord) {
+                                                let search_url = crate::open_resolve::search_url_for(&raw, template.as_deref());
+                                                wv_for_cmd.arm_search_fallback(&url, &search_url);
+                                            }
                                             wv_for_cmd.load_uri(&url);
                                         }
                                     }
