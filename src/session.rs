@@ -63,6 +63,17 @@ impl SessionManager {
         // carried over from WebKit2GTK 4.x with high confidence, but
         // verify this compiles against your actual webkit6 = "0.6"
         // version before relying on it.
+        // Favicons are opt-in in WebKitGTK 6: without this the
+        // WebsiteDataManager has no favicon database and
+        // WebView::favicon() stays None forever (device-proven
+        // on the Ally, Jan 1 2027: database None and no icon
+        // until enabled). The welcome page captures view
+        // favicons into Iron's own per-host store (favicon.rs),
+        // which needs the database on.
+        if let Some(wdm) = network_session.website_data_manager() {
+            wdm.set_favicons_enabled(true);
+        }
+
         if let Some(cookie_manager) = network_session.cookie_manager() {
             let cookie_db_path = data_dir.join("cookies.sqlite");
             cookie_manager.set_persistent_storage(

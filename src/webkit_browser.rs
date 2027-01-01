@@ -777,10 +777,10 @@ impl WebKitBrowserWrapper {
     /// when a load finishes, in case the favicon landed before
     /// this ran — save the icon's PNG bytes to the per-host
     /// store, keyed by the current page's host. WebKit fetches
-    /// favicons through its favicon database, which the
-    /// persistent (non-ephemeral) NetworkSession Iron runs
-    /// provides; where no texture ever appears this is a no-op
-    /// and the welcome page keeps its letter glyphs.
+    /// favicons through its favicon database, which is opt-in
+    /// in WebKitGTK 6 — session.rs enables it on the session's
+    /// WebsiteDataManager; where no texture ever appears this
+    /// is a no-op and the welcome page keeps its letter glyphs.
     pub fn setup_favicon_capture(&self) {
         let web_view = self.web_view.clone();
         let save: Rc<dyn Fn()> = Rc::new(move || {
