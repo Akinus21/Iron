@@ -375,7 +375,7 @@ section {{ margin-top: 36px; width: min(900px, 94vw); }}
 section h2 {{ font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin: 0 0 10px 4px; }}
 .grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 220px));
   gap: 16px;
 }}
 .tile {{
