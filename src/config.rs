@@ -35,6 +35,14 @@ impl std::fmt::Display for ColorSchemeMode {
     }
 }
 
+/// One site pinned to the welcome page (see Config::pinned_sites).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct PinnedSite {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default)]
@@ -57,6 +65,12 @@ pub struct Config {
     pub linkding_url: String,
     #[serde(default)]
     pub linkding_token: String,
+    /// Sites the user pinned to the welcome page (see
+    /// welcome.rs). Managed from the page itself (pin/unpin
+    /// buttons); Top Sites stays the automatic row and is not
+    /// stored here. Order is display order.
+    #[serde(default)]
+    pub pinned_sites: Vec<PinnedSite>,
     /// 1Password autofill (see src/autofill.rs). On by default,
     /// but it does nothing at all until the user invokes :login,
     /// :totp, or the login keybinding — and nothing then either
@@ -473,6 +487,7 @@ impl Default for Config {
             color_scheme_mode: ColorSchemeMode::default(),
             linkding_url: String::new(),
             linkding_token: String::new(),
+            pinned_sites: Vec::new(),
             onepassword_enabled: true,
             onepassword_op_path: String::new(),
             gamepad_mode: false,

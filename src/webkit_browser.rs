@@ -771,6 +771,70 @@ pub fn apply_color_scheme(web_view: &WebView, scheme: &str) {
     }
 }
 
+impl WebKitBrowserWrapper {
+    /// Favicon capture for the welcome page (see favicon.rs):
+    /// whenever this view's favicon changes — and once more
+    /// when a load finishes, in case the favicon landed before
+    /// this ran — save the icon's PNG bytes to the per-host
+    /// store, keyed by the current page's host. WebKit fetches
+    /// favicons through its favicon database, which the
+    /// persistent (non-ephemeral) NetworkSession Iron runs
+    /// provides; where no texture ever appears this is a no-op
+    /// and the welcome page keeps its letter glyphs.
+    pub fn setup_favicon_capture(&self) {
+        let web_view = self.web_view.clone();
+        let save: Rc<dyn Fn()> = Rc::new(move || {
+            let Some(texture) = web_view.favicon() else {
+                return;
+            };
+            let Some(uri) = web_view.uri() else {
+                return;
+            };
+            let host = crate::favicon::host_of(&uri);
+            if host.is_empty() {
+                return;
+            }
+            let bytes = texture.save_to_png_bytes();
+            crate::favicon::save_icon(&host, &bytes);
+        });
+        let save_notify = save.clone();
+        self.web_view
+            .connect_notify_local(Some("favicon"), move |_, _| save_notify());
+        self.web_view.connect_load_changed(move |_, event| {
+            if event == webkit6::LoadEvent::Finished {
+                save();
+            }
+        });
+    }
+
+    /// The welcome page's pin/unpin channel (see welcome.rs):
+    /// registers the `iron_welcome` script-message handler and
+    /// forwards each message body ("pin\t<url>\t<title>" or
+    /// "unpin\t<url>") to `on_message`. Same bridge shape as
+    /// the input-mode bridge above; only the welcome page
+    /// posts to this handler.
+    pub fn setup_welcome_bridge<F: Fn(&str) + 'static>(&self, on_message: F) {
+        if let Some(ucm) = self.web_view.user_content_manager() {
+            ucm.register_script_message_handler("iron_welcome", None);
+
+            use glib::object::ObjectExt;
+            ucm.connect_local(
+                "script-message-received::iron_welcome",
+                false,
+                move |values| {
+                    if let Some(payload) = values.get(1) {
+                        if let Ok(jsc) = payload.get::<webkit6::javascriptcore::Value>() {
+                            let s = jsc.to_str();
+                            on_message(s.as_str());
+                        }
+                    }
+                    None
+                },
+            );
+        }
+    }
+}
+
 /// Classifies a `load-failed` error as a name-resolution
 /// failure: the host in the URL does not exist (or cannot be
 /// looked up). This is the one failure class the omnibox

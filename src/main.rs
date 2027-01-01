@@ -12,6 +12,7 @@ pub mod config;
 pub mod download;
 pub mod engine;
 pub mod engine_domains;
+pub mod favicon;
 pub mod find;
 pub mod fuzzy;
 pub mod gamepad;
@@ -671,12 +672,58 @@ fn build_window(
         });
     }
     browser.setup_load_failure_recovery();
+    // Favicon capture for the welcome page's real icons (see
+    // favicon.rs).
+    browser.setup_favicon_capture();
+    // Welcome-page pin/unpin (see welcome.rs): the page posts
+    // "pin\t<url>\t<title>" / "unpin\t<url>"; update the
+    // config, save it, and re-render the page in this view.
+    {
+        let cfg_pin = cfg.clone();
+        let tm_pin = tm.clone();
+        let history_pin = history_mgr.clone();
+        let bookmark_pin = bookmark_mgr.clone();
+        let download_pin = download_mgr.clone();
+        let browser_pin = browser.clone();
+        browser.setup_welcome_bridge(move |msg| {
+            let mut parts = msg.split('\t');
+            match (parts.next(), parts.next()) {
+                (Some("pin"), Some(url)) => {
+                    let title = parts.next().unwrap_or("").to_string();
+                    let mut c = cfg_pin.borrow_mut();
+                    if !c.pinned_sites.iter().any(|p| p.url == url) {
+                        c.pinned_sites.push(crate::config::PinnedSite {
+                            url: url.to_string(),
+                            title,
+                        });
+                        let _ = c.save();
+                    }
+                }
+                (Some("unpin"), Some(url)) => {
+                    let mut c = cfg_pin.borrow_mut();
+                    let before = c.pinned_sites.len();
+                    c.pinned_sites.retain(|p| p.url != url);
+                    if c.pinned_sites.len() != before {
+                        let _ = c.save();
+                    }
+                }
+                _ => return,
+            }
+            browser_pin.load_html(&welcome_html(
+                &tm_pin,
+                &history_pin,
+                &cfg_pin,
+                &bookmark_pin,
+                &download_pin,
+            ));
+        });
+    }
     // Captive-portal TLS proceed prompt (hotel Wi-Fi): armed only
     // by :wifi-login / its keybinding, never for ordinary loads.
     browser.setup_portal_support(gtk4::prelude::Cast::upcast::<gtk4::Window>(window.clone()));
 
     if show_welcome {
-        browser.load_html(&welcome_html(&tm, &history_mgr, &cfg));
+        browser.load_html(&welcome_html(&tm, &history_mgr, &cfg, &bookmark_mgr, &download_mgr));
     }
 
     {
@@ -2302,12 +2349,20 @@ fn build_window(
         let chrome_cb = iron_chrome_provider.clone();
         let history_cb = history_mgr.clone();
         let cfg_cb = cfg_watch.clone();
+        let bookmark_cb = bookmark_mgr.clone();
+        let download_cb = download_mgr.clone();
         let browser_cb = browser_watch.clone();
         let welcome_cb = welcome_active.clone();
         tm_watch.borrow_mut().set_on_change(Rc::new(move || {
             load_iron_chrome_css(&chrome_cb, &tm_cb);
             if *welcome_cb.borrow() {
-                browser_cb.load_html(&welcome_html(&tm_cb, &history_cb, &cfg_cb));
+                browser_cb.load_html(&welcome_html(
+                    &tm_cb,
+                    &history_cb,
+                    &cfg_cb,
+                    &bookmark_cb,
+                    &download_cb,
+                ));
             }
         }));
         ThemeManager::start_watch(tm_watch, browser_watch_wk, &noctalia_provider_watch, cfg_watch);
@@ -2324,6 +2379,8 @@ fn welcome_html(
     tm: &Rc<RefCell<ThemeManager>>,
     history_mgr: &Rc<RefCell<HistoryManager>>,
     cfg: &Rc<RefCell<Config>>,
+    bookmark_mgr: &Rc<RefCell<BookmarkManager>>,
+    download_mgr: &Rc<RefCell<DownloadManager>>,
 ) -> String {
     let (top, recent) = {
         let history = history_mgr.borrow();
@@ -2335,7 +2392,38 @@ fn welcome_html(
         .default_engine()
         .map(|e| e.template.clone())
         .unwrap_or_else(|| "https://duckduckgo.com/?q={}".to_string());
-    crate::welcome::render(&tm.borrow().palette(), &top, &recent, &template)
+    let pinned = cfg.borrow().pinned_sites.clone();
+    let bookmarks = bookmark_mgr.borrow().all();
+    // Captured favicons for every host the page is about to
+    // show (see favicon.rs); hosts without one get the glyph.
+    let mut hosts: Vec<String> = Vec::new();
+    for s in &top {
+        hosts.push(s.host.clone());
+    }
+    for p in &pinned {
+        hosts.push(crate::favicon::host_of(&p.url));
+    }
+    for b in &bookmarks {
+        hosts.push(crate::favicon::host_of(&b.url));
+    }
+    for r in &recent {
+        hosts.push(crate::favicon::host_of(&r.url));
+    }
+    let icons = crate::favicon::icon_data_uris(hosts.iter().map(|h| h.as_str()));
+    let dm = download_mgr.borrow();
+    let downloads = dm.recent(5);
+    crate::welcome::render(
+        &tm.borrow().palette(),
+        &top,
+        &recent,
+        &template,
+        &crate::welcome::WelcomeExtras {
+            pinned: &pinned,
+            bookmarks: &bookmarks,
+            downloads: &downloads,
+            icons: &icons,
+        },
+    )
 }
 
 fn rebuild_cmd_list(list: &ListBox, items: &[&str], selected: i32) {

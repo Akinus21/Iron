@@ -270,6 +270,27 @@ impl Browser {
         }
     }
 
+    /// See `WebKitBrowserWrapper::setup_favicon_capture`. The
+    /// CEF arm is a no-op: favicon capture is a WebKit-engine
+    /// behaviour (the welcome page only renders there).
+    pub fn setup_favicon_capture(&self) {
+        match self {
+            Browser::WebKit(w) => w.setup_favicon_capture(),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
+    /// See `WebKitBrowserWrapper::setup_welcome_bridge`. The
+    /// CEF arm is a no-op for the same reason.
+    pub fn setup_welcome_bridge<F: Fn(&str) + 'static>(&self, on_message: F) {
+        match self {
+            Browser::WebKit(w) => w.setup_welcome_bridge(on_message),
+            #[cfg(feature = "cef")]
+            Browser::Cef(_) => {}
+        }
+    }
+
     /// Load Iron-generated HTML (the welcome page) into the view.
     /// WebKit only: a CEF tab is never the initial page of a window
     /// (engine selection only routes listed domains there), so the
