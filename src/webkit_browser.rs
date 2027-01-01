@@ -778,13 +778,23 @@ pub fn apply_color_scheme(web_view: &WebView, scheme: &str) {
 /// that resolves but refuses the connection, a TLS failure on
 /// a real host, and an HTTP error all mean a server was (or
 /// could have been) reached, so they keep their error page.
-/// libsoup surfaces DNS failures as GIO's HostNotFound; TLS
-/// errors arrive through the separate load-failed-with-tls-
-/// errors signal and never reach this classifier as GIO
-/// errors, and no WebKitNetworkError kind means "no such
-/// host", so neither can trip it.
+///
+/// The error's actual shape is device-proven (Ally, Jan 1,
+/// 2027): WebKitGTK delivers the resolver's own error —
+/// domain g-resolver-error-quark, NOT a GIO error — with
+/// G_RESOLVER_ERROR_NOT_FOUND for an unknown name. A
+/// temporary resolver failure (EAI_AGAIN) is the same class
+/// for the user: the name could not be resolved. GIO's
+/// HostNotFound is accepted too, for backends that surface
+/// it that way. TLS errors arrive through the separate
+/// load-failed-with-tls-errors signal, and no
+/// WebKitNetworkError kind means "no such host", so neither
+/// can trip this.
 fn load_error_is_dns_failure(error: &glib::Error) -> bool {
     matches!(
+        error.kind::<gio::ResolverError>(),
+        Some(gio::ResolverError::NotFound) | Some(gio::ResolverError::TemporaryFailure)
+    ) || matches!(
         error.kind::<gio::IOErrorEnum>(),
         Some(gio::IOErrorEnum::HostNotFound)
     )
@@ -887,12 +897,30 @@ mod tests {
     // --- Omnibox search fallback ---
 
     fn dns_error() -> glib::Error {
-        glib::Error::new(gio::IOErrorEnum::HostNotFound, "No such host")
+        // The shape WebKitGTK actually delivers (device-proven
+        // on the Ally): the resolver error domain, NotFound.
+        glib::Error::new(gio::ResolverError::NotFound, "No such host")
     }
 
     #[test]
     fn dns_failure_is_the_fallback_class() {
         assert!(load_error_is_dns_failure(&dns_error()));
+        // The GIO shape is accepted too, and a temporary
+        // resolver failure is the same class.
+        assert!(load_error_is_dns_failure(&glib::Error::new(
+            gio::IOErrorEnum::HostNotFound,
+            "No such host"
+        )));
+        assert!(load_error_is_dns_failure(&glib::Error::new(
+            gio::ResolverError::TemporaryFailure,
+            "Temporary failure in name resolution"
+        )));
+        // An internal resolver error is not "the name does not
+        // resolve" — the fallback stays out of it.
+        assert!(!load_error_is_dns_failure(&glib::Error::new(
+            gio::ResolverError::Internal,
+            "internal"
+        )));
         // Reached a resolver/DNS path but the failure is a
         // different one: not the fallback's business.
         let refused = glib::Error::new(gio::IOErrorEnum::ConnectionRefused, "refused");
